@@ -4,8 +4,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
-#include <cerrno>
-#include <system_error>
+#include "errors.hpp"
 
 namespace blazedb {
 
@@ -13,10 +12,6 @@ namespace {
 
 // How many finished connections the OS keeps in its queue until accept() takes them.
 constexpr int kListenBacklog = 128;
-
-[[noreturn]] void throw_errno(const char* operation) {
-    throw std::system_error(errno, std::generic_category(), operation);
-}
 
 }  // namespace
 
