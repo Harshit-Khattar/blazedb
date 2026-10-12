@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(blazedb LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Lets editors and clangd find include paths and compiler flags.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+add_executable(blazedb
+    src/main.cpp
+    src/server.cpp
+)
+
+target_compile_options(blazedb PRIVATE -Wall -Wextra -Wpedantic)
