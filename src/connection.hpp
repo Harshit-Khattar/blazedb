@@ -20,8 +20,8 @@ public:
     bool receive();
 
     // Bytes from the client that are not used yet. They can end in the middle of a command.
-    std::string_view input() const { return input_; }
-    void consume_input(std::size_t count) { input_.erase(0, count); }
+    std::string_view input() const { return std::string_view(input_).substr(input_start_); }
+    void consume_input(std::size_t count);
 
     // Adds a reply to the output buffer. flush() sends it.
     void queue_reply(std::string_view reply) { output_.append(reply); }
@@ -30,8 +30,8 @@ public:
     // buffer, and we try again when poll() says that the socket is writable.
     void flush();
 
-    bool has_pending_output() const { return !output_.empty(); }
-    std::size_t pending_output_size() const { return output_.size(); }
+    bool has_pending_output() const { return pending_output_size() > 0; }
+    std::size_t pending_output_size() const { return output_.size() - output_start_; }
 
     // After an error, we send the remaining replies and then close the connection.
     void close_after_flush() { closing_ = true; }
@@ -39,8 +39,14 @@ public:
 
 private:
     FileDescriptor socket_;
+    // Used bytes stay at the front of each buffer, and a start index skips them.
+    // Erasing the front after each command would move all the remaining bytes each
+    // time, which gets very slow for large buffers.
     std::string input_;
+    std::size_t input_start_ = 0;
     std::string output_;
+    std::size_t output_start_ = 0;
+
     bool closing_ = false;
 };
 

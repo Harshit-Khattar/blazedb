@@ -20,6 +20,18 @@ bool would_block(int error) {
     return error == EAGAIN || error == EWOULDBLOCK;
 }
 
+// Removes the used bytes when they are at least half of the buffer. Each byte is then
+// moved at most a few times in total, not once for each command.
+void compact(std::string& buffer, std::size_t& start) {
+    if (start == buffer.size()) {
+        buffer.clear();
+        start = 0;
+    } else if (start >= buffer.size() / 2) {
+        buffer.erase(0, start);
+        start = 0;
+    }
+}
+
 }  // namespace
 
 Connection::Connection(FileDescriptor socket) : socket_(std::move(socket)) {
@@ -47,11 +59,17 @@ bool Connection::receive() {
     }
 }
 
+void Connection::consume_input(std::size_t count) {
+    input_start_ += count;
+    compact(input_, input_start_);
+}
+
 void Connection::flush() {
-    while (!output_.empty()) {
-        ssize_t bytes_sent = ::send(socket_.get(), output_.data(), output_.size(), 0);
+    while (has_pending_output()) {
+        ssize_t bytes_sent = ::send(socket_.get(), output_.data() + output_start_, pending_output_size(), 0);
         if (bytes_sent >= 0) {
-            output_.erase(0, static_cast<std::size_t>(bytes_sent));
+            output_start_ += static_cast<std::size_t>(bytes_sent);
+            compact(output_, output_start_);
             continue;
         }
         if (would_block(errno)) {

@@ -79,11 +79,12 @@ void Server::run(const CommandHandler& handle_command) {
             watched_sockets.push_back({listen_socket_.get(), POLLIN, 0});
         }
         for (const auto& [client_fd, client] : clients_) {
+            const Connection& connection = client.connection;
             short events = 0;
-            if (!client.is_closing() && client.pending_output_size() < kMaxPendingOutput) {
+            if (!connection.is_closing() && connection.pending_output_size() < kMaxPendingOutput) {
                 events |= POLLIN;
             }
-            if (client.has_pending_output()) {
+            if (connection.has_pending_output()) {
                 events |= POLLOUT;
             }
             watched_sockets.push_back({client_fd, events, 0});
@@ -140,7 +141,7 @@ void Server::accept_client() {
     }
 
     int client_fd = socket.get();
-    clients_.emplace(client_fd, Connection(std::move(socket)));
+    clients_.emplace(client_fd, Client{Connection(std::move(socket)), resp::CommandParser()});
     std::cout << "Client connected (fd " << client_fd << ")" << std::endl;
 }
 
@@ -149,22 +150,33 @@ void Server::serve_client(int client_fd, short ready_events, const CommandHandle
     if (found == clients_.end()) {
         return;
     }
-    Connection& client = found->second;
+    Connection& connection = found->second.connection;
+    resp::CommandParser& parser = found->second.parser;
 
     try {
         bool can_read = (ready_events & (POLLIN | POLLHUP | POLLERR)) != 0;
-        if (can_read && !client.is_closing()) {
-            if (!client.receive()) {
+        if (can_read && !connection.is_closing()) {
+            if (!connection.receive()) {
                 remove_client(client_fd, "disconnected");
                 return;
             }
-            run_commands(client, handle_command);
+            if (connection.input().size() > kMaxInputBufferSize) {
+                connection.queue_reply(resp::error("ERR Protocol error: request is too big"));
+                connection.close_after_flush();
+            }
         }
 
-        // Send the replies now. Most of the time the OS takes all of them at once.
-        client.flush();
+        // Run the commands and send the replies. If the OS takes all replies at once,
+        // we can continue with the commands that waited for the reply limit.
+        while (true) {
+            bool waiting_for_output = run_commands(connection, parser, handle_command);
+            connection.flush();
+            if (!waiting_for_output || connection.has_pending_output()) {
+                break;
+            }
+        }
 
-        if (client.is_closing() && !client.has_pending_output()) {
+        if (connection.is_closing() && !connection.has_pending_output()) {
             remove_client(client_fd, "closed after an error");
         }
     } catch (const std::system_error& error) {
@@ -174,11 +186,17 @@ void Server::serve_client(int client_fd, short ready_events, const CommandHandle
     }
 }
 
-void Server::run_commands(Connection& client, const CommandHandler& handle_command) {
+bool Server::run_commands(Connection& connection, resp::CommandParser& parser, const CommandHandler& handle_command) {
     // TCP is a stream: the input buffer can hold zero, one, or many commands,
     // and the last command can be incomplete. We run each complete command.
-    while (!client.is_closing()) {
-        resp::ParseResult parsed = resp::parse_command(client.input());
+    while (!connection.is_closing()) {
+        // A client can pipeline many commands with large replies in one small packet.
+        // We stop here, and continue when the client has read its replies.
+        if (connection.pending_output_size() >= kMaxPendingOutput) {
+            return true;
+        }
+
+        resp::ParseResult parsed = parser.parse(connection.input());
 
         if (parsed.status == resp::ParseStatus::kIncomplete) {
             break;
@@ -186,19 +204,15 @@ void Server::run_commands(Connection& client, const CommandHandler& handle_comma
         if (parsed.status == resp::ParseStatus::kError) {
             // After bad bytes, we cannot know where the next command starts.
             // Redis sends the error and closes the connection, and so do we.
-            client.queue_reply(resp::error("ERR " + parsed.error));
-            client.close_after_flush();
-            return;
+            connection.queue_reply(resp::error("ERR " + parsed.error));
+            connection.close_after_flush();
+            break;
         }
 
-        client.consume_input(parsed.bytes_consumed);
-        client.queue_reply(handle_command(parsed.arguments));
+        connection.consume_input(parsed.bytes_consumed);
+        connection.queue_reply(handle_command(parsed.arguments));
     }
-
-    if (client.input().size() > kMaxInputBufferSize) {
-        client.queue_reply(resp::error("ERR Protocol error: request is too big"));
-        client.close_after_flush();
-    }
+    return false;
 }
 
 void Server::remove_client(int client_fd, std::string_view reason) {

@@ -8,6 +8,7 @@
 
 #include "connection.hpp"
 #include "file_descriptor.hpp"
+#include "resp.hpp"
 
 namespace blazedb {
 
@@ -27,13 +28,19 @@ public:
 private:
     void accept_client();
     void serve_client(int client_fd, short ready_events, const CommandHandler& handle_command);
-    void run_commands(Connection& client, const CommandHandler& handle_command);
+    // Returns true if it stopped because too many replies wait to be sent.
+    bool run_commands(Connection& connection, resp::CommandParser& parser, const CommandHandler& handle_command);
     void remove_client(int client_fd, std::string_view reason);
 
     FileDescriptor listen_socket_;
 
+    struct Client {
+        Connection connection;
+        resp::CommandParser parser;
+    };
+
     // All connected clients, by their file descriptor.
-    std::unordered_map<int, Connection> clients_;
+    std::unordered_map<int, Client> clients_;
 
     // True after accept() failed because the process has no free file descriptors.
     bool accept_paused_ = false;

@@ -15,6 +15,7 @@ constexpr std::string_view kLineEnd = "\r\n";
 // The same limits as real Redis. They stop one request from using unlimited memory.
 constexpr long long kMaxArguments = 1024 * 1024;
 constexpr long long kMaxBulkLength = 512LL * 1024 * 1024;
+constexpr std::size_t kMaxLineLength = 64 * 1024;
 
 ParseResult incomplete() {
     return ParseResult{};
@@ -27,16 +28,20 @@ ParseResult failure(std::string message) {
     return result;
 }
 
-// Returns the line that starts at `position`, without its "\r\n", and moves
-// `position` past it. Returns nullopt if the "\r\n" has not arrived yet.
-std::optional<std::string_view> read_line(std::string_view buffer, std::size_t& position) {
-    std::size_t line_end = buffer.find(kLineEnd, position);
-    if (line_end == std::string_view::npos) {
-        return std::nullopt;
+enum class LineStatus { kComplete, kIncomplete, kTooLong };
+
+// Finds the line that starts at `position`. On kComplete, `line` is the line without
+// its "\r\n", and `position` moves past it. We search at most kMaxLineLength bytes,
+// so a client cannot make us search a huge buffer again and again.
+LineStatus read_line(std::string_view buffer, std::size_t& position, std::string_view& line) {
+    std::string_view search_area = buffer.substr(position, kMaxLineLength + kLineEnd.size());
+    std::size_t line_length = search_area.find(kLineEnd);
+    if (line_length == std::string_view::npos) {
+        return search_area.size() > kMaxLineLength ? LineStatus::kTooLong : LineStatus::kIncomplete;
     }
-    std::string_view line = buffer.substr(position, line_end - position);
-    position = line_end + kLineEnd.size();
-    return line;
+    line = search_area.substr(0, line_length);
+    position += line_length + kLineEnd.size();
+    return LineStatus::kComplete;
 }
 
 // Parses the whole of `text` as an integer. "12" is valid. "", "1x" and "x" are not.
@@ -57,36 +62,46 @@ std::string unexpected_byte(char expected, std::string_view line) {
 
 }  // namespace
 
-ParseResult parse_command(std::string_view buffer) {
-    std::size_t position = 0;
+ParseResult CommandParser::parse(std::string_view buffer) {
+    std::string_view line;
 
     // The header line "*<count>" says how many strings the command has.
-    std::optional<std::string_view> header = read_line(buffer, position);
-    if (!header) {
-        return incomplete();
-    }
-    if (header->empty() || header->front() != '*') {
-        return failure(unexpected_byte('*', *header));
-    }
-    std::optional<long long> count = parse_integer(header->substr(1));
-    if (!count || *count < 1 || *count > kMaxArguments) {
-        return failure("Protocol error: invalid multibulk length");
-    }
-
-    ParseResult result;
-    // Do not reserve the full count: a client can send a large count and nothing else.
-    result.arguments.reserve(static_cast<std::size_t>(std::min(*count, 16LL)));
-
-    for (long long i = 0; i < *count; ++i) {
-        // Each string is "$<length>\r\n<data>\r\n".
-        std::optional<std::string_view> length_line = read_line(buffer, position);
-        if (!length_line) {
+    if (expected_arguments_ == 0) {
+        LineStatus status = read_line(buffer, position_, line);
+        if (status == LineStatus::kIncomplete) {
             return incomplete();
         }
-        if (length_line->empty() || length_line->front() != '$') {
-            return failure(unexpected_byte('$', *length_line));
+        if (status == LineStatus::kTooLong) {
+            return failure("Protocol error: too big multibulk count");
         }
-        std::optional<long long> length = parse_integer(length_line->substr(1));
+        if (line.empty() || line.front() != '*') {
+            return failure(unexpected_byte('*', line));
+        }
+        std::optional<long long> count = parse_integer(line.substr(1));
+        if (!count || *count < 1 || *count > kMaxArguments) {
+            return failure("Protocol error: invalid multibulk length");
+        }
+        expected_arguments_ = *count;
+        // Do not reserve the full count: a client can send a large count and nothing else.
+        arguments_.reserve(static_cast<std::size_t>(std::min(*count, 16LL)));
+    }
+
+    while (static_cast<long long>(arguments_.size()) < expected_arguments_) {
+        // Each string is "$<length>\r\n<data>\r\n". We save the position only after the
+        // whole string is there. Then an incomplete string is read again from its "$" line,
+        // which is short.
+        std::size_t position = position_;
+        LineStatus status = read_line(buffer, position, line);
+        if (status == LineStatus::kIncomplete) {
+            return incomplete();
+        }
+        if (status == LineStatus::kTooLong) {
+            return failure("Protocol error: too big bulk count string");
+        }
+        if (line.empty() || line.front() != '$') {
+            return failure(unexpected_byte('$', line));
+        }
+        std::optional<long long> length = parse_integer(line.substr(1));
         if (!length || *length < 0 || *length > kMaxBulkLength) {
             return failure("Protocol error: invalid bulk length");
         }
@@ -99,13 +114,22 @@ ParseResult parse_command(std::string_view buffer) {
         if (buffer.substr(position + data_length, kLineEnd.size()) != kLineEnd) {
             return failure("Protocol error: bulk string does not end with CRLF");
         }
-        result.arguments.emplace_back(buffer.substr(position, data_length));
-        position += data_length + kLineEnd.size();
+        arguments_.emplace_back(buffer.substr(position, data_length));
+        position_ = position + data_length + kLineEnd.size();
     }
 
+    ParseResult result;
     result.status = ParseStatus::kComplete;
-    result.bytes_consumed = position;
+    result.arguments = std::move(arguments_);
+    result.bytes_consumed = position_;
+    reset();
     return result;
+}
+
+void CommandParser::reset() {
+    position_ = 0;
+    expected_arguments_ = 0;
+    arguments_ = {};
 }
 
 std::string simple_string(std::string_view text) {

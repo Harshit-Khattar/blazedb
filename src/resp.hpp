@@ -22,9 +22,25 @@ struct ParseResult {
     std::string error;                   // kError: what is wrong, for the reply to the client.
 };
 
-// Parses one command from the start of `buffer`. Clients send each command as an
-// array of bulk strings. For example, ECHO hey is "*2\r\n$4\r\nECHO\r\n$3\r\nhey\r\n".
-ParseResult parse_command(std::string_view buffer);
+// Reads commands from one client. Clients send each command as an array of bulk
+// strings. For example, ECHO hey is "*2\r\n$4\r\nECHO\r\n$3\r\nhey\r\n".
+//
+// A large command can arrive in many small pieces. The parser remembers how far it
+// got, so each new piece costs only the new bytes and not the whole command again.
+class CommandParser {
+public:
+    // Parses the next command. `buffer` must start at the first byte of the command,
+    // and between calls it can only grow at its end. After kComplete, the caller
+    // removes `bytes_consumed` bytes from the front of the buffer.
+    ParseResult parse(std::string_view buffer);
+
+private:
+    void reset();
+
+    std::size_t position_ = 0;            // Where the next unread part of the command starts.
+    long long expected_arguments_ = 0;    // From the "*<count>" header. 0 = header not read yet.
+    std::vector<std::string> arguments_;  // The strings of the current command, parsed so far.
+};
 
 // Reply encoders.
 std::string simple_string(std::string_view text);  // +OK\r\n
