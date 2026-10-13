@@ -3,16 +3,16 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "connection.hpp"
 #include "file_descriptor.hpp"
 
 namespace blazedb {
 
-// Takes the bytes that one client sent and returns the bytes to send back.
-using RequestHandler = std::function<std::string(std::string_view request)>;
+// Takes one command (name and arguments) and returns the RESP reply.
+using CommandHandler = std::function<std::string(const std::vector<std::string>& arguments)>;
 
 class Server {
 public:
@@ -22,16 +22,21 @@ public:
 
     // Runs the event loop forever. One thread serves all clients: poll() tells us
     // which sockets are ready, and we serve only those sockets.
-    void run(const RequestHandler& handle_request);
+    void run(const CommandHandler& handle_command);
 
 private:
     void accept_client();
-    void serve_client(int client_fd, const RequestHandler& handle_request);
+    void serve_client(int client_fd, short ready_events, const CommandHandler& handle_command);
+    void run_commands(Connection& client, const CommandHandler& handle_command);
+    void remove_client(int client_fd, std::string_view reason);
 
     FileDescriptor listen_socket_;
 
     // All connected clients, by their file descriptor.
     std::unordered_map<int, Connection> clients_;
+
+    // True after accept() failed because the process has no free file descriptors.
+    bool accept_paused_ = false;
 };
 
 }  // namespace blazedb

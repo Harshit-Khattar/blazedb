@@ -4,7 +4,6 @@
 
 #include <array>
 #include <cerrno>
-#include <cstddef>
 #include <utility>
 
 #include "errors.hpp"
@@ -13,37 +12,54 @@ namespace blazedb {
 
 namespace {
 
-constexpr std::size_t kReadBufferSize = 4096;
+// We read at most this much on each wake-up, so that one busy client cannot
+// keep the event loop away from the other clients. Redis uses the same size.
+constexpr std::size_t kReadChunkSize = 16 * 1024;
+
+bool would_block(int error) {
+    return error == EAGAIN || error == EWOULDBLOCK;
+}
 
 }  // namespace
 
-Connection::Connection(FileDescriptor socket) : socket_(std::move(socket)) {}
+Connection::Connection(FileDescriptor socket) : socket_(std::move(socket)) {
+    socket_.set_non_blocking();
+}
 
-std::string Connection::read_some() {
-    std::array<char, kReadBufferSize> buffer;
+bool Connection::receive() {
+    std::array<char, kReadChunkSize> chunk;
 
     while (true) {
-        ssize_t bytes_read = ::recv(socket_.get(), buffer.data(), buffer.size(), 0);
-        if (bytes_read >= 0) {
-            return std::string(buffer.data(), static_cast<std::size_t>(bytes_read));
+        ssize_t bytes_read = ::recv(socket_.get(), chunk.data(), chunk.size(), 0);
+        if (bytes_read > 0) {
+            input_.append(chunk.data(), static_cast<std::size_t>(bytes_read));
+            return true;
         }
-        // A signal interrupted the call before any data arrived, so try again.
+        if (bytes_read == 0) {
+            return false;
+        }
+        if (would_block(errno)) {
+            return true;
+        }
         if (errno != EINTR) {
             throw_errno("recv");
         }
     }
 }
 
-void Connection::write_all(std::string_view data) {
-    while (!data.empty()) {
-        ssize_t bytes_sent = ::send(socket_.get(), data.data(), data.size(), 0);
-        if (bytes_sent < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
+void Connection::flush() {
+    while (!output_.empty()) {
+        ssize_t bytes_sent = ::send(socket_.get(), output_.data(), output_.size(), 0);
+        if (bytes_sent >= 0) {
+            output_.erase(0, static_cast<std::size_t>(bytes_sent));
+            continue;
+        }
+        if (would_block(errno)) {
+            return;
+        }
+        if (errno != EINTR) {
             throw_errno("send");
         }
-        data.remove_prefix(static_cast<std::size_t>(bytes_sent));
     }
 }
 

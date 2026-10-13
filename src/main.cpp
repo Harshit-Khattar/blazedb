@@ -3,21 +3,15 @@
 #include <exception>
 #include <iostream>
 #include <string>
-#include <string_view>
+#include <vector>
 
+#include "commands.hpp"
+#include "database.hpp"
 #include "server.hpp"
 
 namespace {
 
 constexpr std::uint16_t kDefaultPort = 6379;
-
-// "PONG" in the Redis protocol (RESP): '+' marks a simple string, "\r\n" ends it.
-constexpr const char* kPongReply = "+PONG\r\n";
-
-// For now, every request gets PONG. We parse the requests in a later stage.
-std::string handle_request(std::string_view /*request*/) {
-    return kPongReply;
-}
 
 }  // namespace
 
@@ -27,10 +21,15 @@ int main() {
     std::signal(SIGPIPE, SIG_IGN);
 
     try {
+        blazedb::Database database;
+        blazedb::CommandExecutor commands(database);
+
         blazedb::Server server(kDefaultPort);
         std::cout << "BlazeDB is listening on port " << kDefaultPort << std::endl;
 
-        server.run(handle_request);
+        server.run([&commands](const std::vector<std::string>& arguments) {
+            return commands.execute(arguments);
+        });
     } catch (const std::exception& error) {
         std::cerr << "Fatal error: " << error.what() << std::endl;
         return 1;

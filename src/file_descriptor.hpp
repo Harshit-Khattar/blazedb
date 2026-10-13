@@ -1,8 +1,11 @@
 #pragma once
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <utility>
+
+#include "errors.hpp"
 
 namespace blazedb {
 
@@ -30,6 +33,15 @@ public:
 
     int get() const { return fd_; }
     bool is_valid() const { return fd_ >= 0; }
+
+    // In non-blocking mode, a read or write that cannot finish now does not wait.
+    // It fails at once with EAGAIN, and we try again when poll() says the fd is ready.
+    void set_non_blocking() {
+        int flags = ::fcntl(fd_, F_GETFL, 0);
+        if (flags < 0 || ::fcntl(fd_, F_SETFL, flags | O_NONBLOCK) < 0) {
+            throw_errno("fcntl(O_NONBLOCK)");
+        }
+    }
 
 private:
     void reset() {

@@ -7,11 +7,13 @@
 
 #include <cerrno>
 #include <iostream>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #include "errors.hpp"
+#include "resp.hpp"
 
 namespace blazedb {
 
@@ -19,6 +21,20 @@ namespace {
 
 // How many finished connections the OS keeps in its queue until accept() takes them.
 constexpr int kListenBacklog = 128;
+
+// The same default as Redis "maxclients".
+constexpr std::size_t kMaxClients = 10'000;
+
+// The same default as Redis "client-query-buffer-limit". A client that sends more
+// unprocessed bytes than this is disconnected.
+constexpr std::size_t kMaxInputBufferSize = 1024 * 1024 * 1024;
+
+// If this many reply bytes wait for a client, we stop reading its new commands until
+// it reads its replies. Thus, a client that never reads cannot fill our memory.
+constexpr std::size_t kMaxPendingOutput = 1024 * 1024;
+
+// While accept is paused, poll() wakes up after this time so that we can try again.
+constexpr int kAcceptRetryDelayMs = 100;
 
 }  // namespace
 
@@ -46,27 +62,42 @@ Server::Server(std::uint16_t port) : listen_socket_(::socket(AF_INET, SOCK_STREA
     if (::listen(listen_socket_.get(), kListenBacklog) < 0) {
         throw_errno("listen");
     }
+
+    // A client can disconnect between poll() and accept(). In blocking mode,
+    // accept() would then wait for the next client and stop the whole loop.
+    listen_socket_.set_non_blocking();
 }
 
-void Server::run(const RequestHandler& handle_request) {
+void Server::run(const CommandHandler& handle_command) {
     std::vector<pollfd> watched_sockets;
 
     while (true) {
-        // Build the list of sockets for poll(): the listening socket first, then each client.
-        // POLLIN means "tell me when there is something to read".
+        // Build the list of sockets for poll().
+        // POLLIN = "tell me when I can read", POLLOUT = "tell me when I can write".
         watched_sockets.clear();
-        watched_sockets.push_back({listen_socket_.get(), POLLIN, 0});
+        if (!accept_paused_) {
+            watched_sockets.push_back({listen_socket_.get(), POLLIN, 0});
+        }
         for (const auto& [client_fd, client] : clients_) {
-            watched_sockets.push_back({client_fd, POLLIN, 0});
+            short events = 0;
+            if (!client.is_closing() && client.pending_output_size() < kMaxPendingOutput) {
+                events |= POLLIN;
+            }
+            if (client.has_pending_output()) {
+                events |= POLLOUT;
+            }
+            watched_sockets.push_back({client_fd, events, 0});
         }
 
         // Sleep until at least one socket is ready. -1 means "no timeout".
-        if (::poll(watched_sockets.data(), watched_sockets.size(), -1) < 0) {
+        int timeout = accept_paused_ ? kAcceptRetryDelayMs : -1;
+        if (::poll(watched_sockets.data(), watched_sockets.size(), timeout) < 0) {
             if (errno == EINTR) {
                 continue;
             }
             throw_errno("poll");
         }
+        accept_paused_ = false;
 
         // poll() wrote the result of each socket into its `revents` field.
         // 0 means "nothing happened on this socket".
@@ -77,7 +108,7 @@ void Server::run(const RequestHandler& handle_request) {
             if (socket.fd == listen_socket_.get()) {
                 accept_client();
             } else {
-                serve_client(socket.fd, handle_request);
+                serve_client(socket.fd, socket.revents, handle_command);
             }
         }
     }
@@ -87,8 +118,24 @@ void Server::accept_client() {
     // We do not need the client's address yet, so we pass nullptr for it.
     FileDescriptor socket(::accept(listen_socket_.get(), nullptr, nullptr));
     if (!socket.is_valid()) {
-        // The client can disconnect before we accept it. That must not stop the server.
-        std::cerr << "accept failed: " << std::system_category().message(errno) << std::endl;
+        if (errno == EMFILE || errno == ENFILE) {
+            // No free file descriptors. The waiting client stays in the queue, so the
+            // listening socket stays "ready". Without a pause, poll() would wake up
+            // again at once, and the loop would use 100% CPU.
+            std::cerr << "accept: no free file descriptors, pausing for "
+                      << kAcceptRetryDelayMs << " ms" << std::endl;
+            accept_paused_ = true;
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ECONNABORTED && errno != EINTR) {
+            std::cerr << "accept failed: " << std::system_category().message(errno) << std::endl;
+        }
+        return;
+    }
+
+    if (clients_.size() >= kMaxClients) {
+        // Same as Redis: tell the client why, then close the connection.
+        // This is a best-effort send, so we do not check the result.
+        constexpr std::string_view kReply = "-ERR max number of clients reached\r\n";
+        ::send(socket.get(), kReply.data(), kReply.size(), 0);
         return;
     }
 
@@ -97,24 +144,67 @@ void Server::accept_client() {
     std::cout << "Client connected (fd " << client_fd << ")" << std::endl;
 }
 
-void Server::serve_client(int client_fd, const RequestHandler& handle_request) {
-    Connection& client = clients_.at(client_fd);
+void Server::serve_client(int client_fd, short ready_events, const CommandHandler& handle_command) {
+    auto found = clients_.find(client_fd);
+    if (found == clients_.end()) {
+        return;
+    }
+    Connection& client = found->second;
 
     try {
-        std::string request = client.read_some();
-        if (request.empty()) {
-            // Erasing the Connection runs its destructor, which closes the socket.
-            clients_.erase(client_fd);
-            std::cout << "Client disconnected (fd " << client_fd << ")" << std::endl;
-            return;
+        bool can_read = (ready_events & (POLLIN | POLLHUP | POLLERR)) != 0;
+        if (can_read && !client.is_closing()) {
+            if (!client.receive()) {
+                remove_client(client_fd, "disconnected");
+                return;
+            }
+            run_commands(client, handle_command);
         }
-        client.write_all(handle_request(request));
+
+        // Send the replies now. Most of the time the OS takes all of them at once.
+        client.flush();
+
+        if (client.is_closing() && !client.has_pending_output()) {
+            remove_client(client_fd, "closed after an error");
+        }
     } catch (const std::system_error& error) {
         // A problem with one client (for example, "Connection reset by peer")
         // must not stop the server for all other clients.
-        std::cerr << "Dropping client (fd " << client_fd << "): " << error.what() << std::endl;
-        clients_.erase(client_fd);
+        remove_client(client_fd, error.what());
     }
+}
+
+void Server::run_commands(Connection& client, const CommandHandler& handle_command) {
+    // TCP is a stream: the input buffer can hold zero, one, or many commands,
+    // and the last command can be incomplete. We run each complete command.
+    while (!client.is_closing()) {
+        resp::ParseResult parsed = resp::parse_command(client.input());
+
+        if (parsed.status == resp::ParseStatus::kIncomplete) {
+            break;
+        }
+        if (parsed.status == resp::ParseStatus::kError) {
+            // After bad bytes, we cannot know where the next command starts.
+            // Redis sends the error and closes the connection, and so do we.
+            client.queue_reply(resp::error("ERR " + parsed.error));
+            client.close_after_flush();
+            return;
+        }
+
+        client.consume_input(parsed.bytes_consumed);
+        client.queue_reply(handle_command(parsed.arguments));
+    }
+
+    if (client.input().size() > kMaxInputBufferSize) {
+        client.queue_reply(resp::error("ERR Protocol error: request is too big"));
+        client.close_after_flush();
+    }
+}
+
+void Server::remove_client(int client_fd, std::string_view reason) {
+    // Erasing the Connection runs its destructor, which closes the socket.
+    clients_.erase(client_fd);
+    std::cout << "Client " << reason << " (fd " << client_fd << ")" << std::endl;
 }
 
 }  // namespace blazedb

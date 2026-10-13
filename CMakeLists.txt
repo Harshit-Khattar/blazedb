@@ -10,8 +10,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_executable(blazedb
+    src/commands.cpp
     src/connection.cpp
+    src/database.cpp
     src/main.cpp
+    src/resp.cpp
     src/server.cpp
 )
 
