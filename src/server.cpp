@@ -25,8 +25,8 @@ constexpr int kListenBacklog = 128;
 // The same default as Redis "maxclients".
 constexpr std::size_t kMaxClients = 10'000;
 
-// The same default as Redis "client-query-buffer-limit". A client that sends more
-// unprocessed bytes than this is disconnected.
+// The same default as Redis "client-query-buffer-limit". A client whose unfinished
+// commands use more memory than this is disconnected.
 constexpr std::size_t kMaxInputBufferSize = 1024 * 1024 * 1024;
 
 // If this many reply bytes wait for a client, we stop reading its new commands until
@@ -160,16 +160,20 @@ void Server::serve_client(int client_fd, short ready_events, const CommandHandle
                 remove_client(client_fd, "disconnected");
                 return;
             }
-            if (connection.input().size() > kMaxInputBufferSize) {
-                connection.queue_reply(resp::error("ERR Protocol error: request is too big"));
-                connection.close_after_flush();
-            }
         }
 
         // Run the commands and send the replies. If the OS takes all replies at once,
         // we can continue with the commands that waited for the reply limit.
         while (true) {
             bool waiting_for_output = run_commands(connection, parser, handle_command);
+
+            // We check after the parser ran, because the parser makes copies of the new
+            // bytes. We count the raw bytes and these copies, so that the limit is true.
+            if (connection.input().size() + parser.buffered_bytes() > kMaxInputBufferSize) {
+                connection.queue_reply(resp::error("ERR Protocol error: request is too big"));
+                connection.close_after_flush();
+            }
+
             connection.flush();
             if (!waiting_for_output || connection.has_pending_output()) {
                 break;

@@ -115,6 +115,7 @@ ParseResult CommandParser::parse(std::string_view buffer) {
             return failure("Protocol error: bulk string does not end with CRLF");
         }
         arguments_.emplace_back(buffer.substr(position, data_length));
+        buffered_bytes_ += data_length;
         position_ = position + data_length + kLineEnd.size();
     }
 
@@ -130,6 +131,7 @@ void CommandParser::reset() {
     position_ = 0;
     expected_arguments_ = 0;
     arguments_ = {};
+    buffered_bytes_ = 0;
 }
 
 std::string simple_string(std::string_view text) {

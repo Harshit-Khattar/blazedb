@@ -34,12 +34,17 @@ public:
     // removes `bytes_consumed` bytes from the front of the buffer.
     ParseResult parse(std::string_view buffer);
 
+    // Bytes of the current, unfinished command that the parser holds as copies.
+    // They are in addition to the bytes in the input buffer, so memory limits must count them.
+    std::size_t buffered_bytes() const { return buffered_bytes_; }
+
 private:
     void reset();
 
     std::size_t position_ = 0;            // Where the next unread part of the command starts.
     long long expected_arguments_ = 0;    // From the "*<count>" header. 0 = header not read yet.
     std::vector<std::string> arguments_;  // The strings of the current command, parsed so far.
+    std::size_t buffered_bytes_ = 0;      // Total size of `arguments_`.
 };
 
 // Reply encoders.
