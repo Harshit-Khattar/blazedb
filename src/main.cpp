@@ -3,8 +3,8 @@
 #include <exception>
 #include <iostream>
 #include <string>
+#include <string_view>
 
-#include "connection.hpp"
 #include "server.hpp"
 
 namespace {
@@ -14,16 +14,9 @@ constexpr std::uint16_t kDefaultPort = 6379;
 // "PONG" in the Redis protocol (RESP): '+' marks a simple string, "\r\n" ends it.
 constexpr const char* kPongReply = "+PONG\r\n";
 
-// Serves one client until it disconnects. For now, every request gets PONG.
-// We parse the requests in a later stage.
-void serve_client(blazedb::Connection& client) {
-    while (true) {
-        std::string request = client.read_some();
-        if (request.empty()) {
-            return;
-        }
-        client.write_all(kPongReply);
-    }
+// For now, every request gets PONG. We parse the requests in a later stage.
+std::string handle_request(std::string_view /*request*/) {
+    return kPongReply;
 }
 
 }  // namespace
@@ -37,11 +30,7 @@ int main() {
         blazedb::Server server(kDefaultPort);
         std::cout << "BlazeDB is listening on port " << kDefaultPort << std::endl;
 
-        blazedb::Connection client(server.accept_client());
-        std::cout << "Client connected" << std::endl;
-
-        serve_client(client);
-        std::cout << "Client disconnected" << std::endl;
+        server.run(handle_request);
     } catch (const std::exception& error) {
         std::cerr << "Fatal error: " << error.what() << std::endl;
         return 1;
