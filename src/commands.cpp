@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <charconv>
 #include <chrono>
 #include <optional>
@@ -76,6 +77,15 @@ std::string CommandExecutor::execute(const std::vector<std::string>& arguments) 
     }
     if (name == "LRANGE") {
         return lrange(arguments);
+    }
+    if (name == "LPUSH") {
+        return lpush(arguments);
+    }
+    if (name == "LLEN") {
+        return llen(arguments);
+    }
+    if (name == "LPOP") {
+        return lpop(arguments);
     }
     return resp::error("ERR unknown command '" + arguments.front() + "'");
 }
@@ -197,6 +207,84 @@ std::string CommandExecutor::lrange(const std::vector<std::string>& arguments) {
     }
 
     return resp::array(std::ranges::subrange(list->begin() + first, list->begin() + last + 1));
+}
+
+// LPUSH key element [element ...]
+std::string CommandExecutor::lpush(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 3) {
+        return wrong_number_of_arguments("lpush");
+    }
+
+    auto* list = std::get_if<List>(&database_.find_or_insert(arguments[1], List{}));
+    if (!list) {
+        return wrong_type();
+    }
+
+    // Redis adds the elements one at a time at the front, so "LPUSH key a b c"
+    // makes the list [c, b, a].
+    for (auto element = arguments.begin() + 2; element != arguments.end(); ++element) {
+        list->push_front(*element);
+    }
+    return resp::integer(static_cast<long long>(list->size()));
+}
+
+// LLEN key
+std::string CommandExecutor::llen(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 2) {
+        return wrong_number_of_arguments("llen");
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::integer(0);
+    }
+    auto* list = std::get_if<List>(value);
+    if (!list) {
+        return wrong_type();
+    }
+    return resp::integer(static_cast<long long>(list->size()));
+}
+
+// LPOP key [count]
+// Without count: returns one element. With count: returns an array of up to count elements.
+std::string CommandExecutor::lpop(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 2 && arguments.size() != 3) {
+        return wrong_number_of_arguments("lpop");
+    }
+
+    bool has_count = arguments.size() == 3;
+    long long count = 1;
+    if (has_count) {
+        // Redis uses this one message for a negative count and for a count that is not a number.
+        std::optional<long long> parsed = parse_integer(arguments[2]);
+        if (!parsed || *parsed < 0) {
+            return resp::error("ERR value is out of range, must be positive");
+        }
+        count = *parsed;
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return has_count ? resp::null_array() : resp::null_bulk_string();
+    }
+    auto* list = std::get_if<List>(value);
+    if (!list) {
+        return wrong_type();
+    }
+
+    auto take = static_cast<std::size_t>(std::min(count, static_cast<long long>(list->size())));
+    List popped(std::make_move_iterator(list->begin()), std::make_move_iterator(list->begin() + take));
+    list->erase(list->begin(), list->begin() + take);
+
+    // Redis never keeps an empty list: the key disappears with its last element.
+    if (list->empty()) {
+        database_.erase(arguments[1]);
+    }
+
+    if (!has_count) {
+        return resp::bulk_string(popped.front());
+    }
+    return resp::array(popped);
 }
 
 }  // namespace blazedb

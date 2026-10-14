@@ -22,6 +22,9 @@ private:
     std::string get(const std::vector<std::string>& arguments);
     std::string rpush(const std::vector<std::string>& arguments);
     std::string lrange(const std::vector<std::string>& arguments);
+    std::string lpush(const std::vector<std::string>& arguments);
+    std::string llen(const std::vector<std::string>& arguments);
+    std::string lpop(const std::vector<std::string>& arguments);
 
     Database& database_;
 };

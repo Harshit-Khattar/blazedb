@@ -34,6 +34,9 @@ public:
     // Returns the value of `key`. If the key does not exist, it first stores `initial` there.
     Value& find_or_insert(const std::string& key, Value initial);
 
+    // Removes `key` and its value. Nothing happens if the key does not exist.
+    void erase(const std::string& key) { entries_.erase(key); }
+
 private:
     struct Entry {
         Value value;
