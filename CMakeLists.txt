@@ -17,6 +17,7 @@ add_executable(blazedb
     src/main.cpp
     src/resp.cpp
     src/server.cpp
+    src/stream.cpp
 )
 
 target_compile_options(blazedb PRIVATE -Wall -Wextra -Wpedantic)

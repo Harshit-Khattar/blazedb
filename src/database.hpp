@@ -7,6 +7,8 @@
 #include <unordered_map>
 #include <variant>
 
+#include "stream.hpp"
+
 namespace blazedb {
 
 // A Redis list. A deque adds and removes at both ends in O(1), and it also gives
@@ -14,7 +16,7 @@ namespace blazedb {
 using List = std::deque<std::string>;
 
 // Each key holds exactly one type of value. Commands check the type before they use it.
-using Value = std::variant<std::string, List>;
+using Value = std::variant<std::string, List, Stream>;
 
 // The in-memory key-value store.
 class Database {

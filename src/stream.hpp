@@ -1,0 +1,48 @@
+#pragma once
+
+#include <compare>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace blazedb {
+
+// The ID of a stream entry, written as "<milliseconds>-<sequence>", for example
+// "1526919030474-0". Usually the first part is the time when the entry was added,
+// and the second part separates entries that were added in the same millisecond.
+struct StreamId {
+    std::uint64_t milliseconds = 0;
+    std::uint64_t sequence = 0;
+
+    // IDs compare by milliseconds first, then by sequence. "5-3" < "6-0" < "6-1".
+    auto operator<=>(const StreamId&) const = default;
+
+    std::string to_string() const;
+};
+
+// Parses "<milliseconds>-<sequence>", or only "<milliseconds>" (then the sequence is 0).
+// Both parts must be unsigned decimal numbers. Returns nullopt if the text is not an ID.
+std::optional<StreamId> parse_stream_id(std::string_view text);
+
+// The field-value pairs of one entry, in the order the client gave them.
+using StreamFields = std::vector<std::pair<std::string, std::string>>;
+
+struct StreamEntry {
+    StreamId id;
+    StreamFields fields;
+};
+
+// A Redis stream: an append-only log of entries, sorted by ID.
+struct Stream {
+    // New entries always have a larger ID than all older ones, so we only append.
+    // The vector stays sorted, and a range query can use binary search.
+    std::vector<StreamEntry> entries;
+
+    // The ID of the newest entry that was ever added.
+    StreamId last_id;
+};
+
+}  // namespace blazedb

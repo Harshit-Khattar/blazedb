@@ -257,6 +257,9 @@ std::string CommandExecutor::type(const std::vector<std::string>& arguments) {
     if (std::holds_alternative<List>(*value)) {
         return resp::simple_string("list");
     }
+    if (std::holds_alternative<Stream>(*value)) {
+        return resp::simple_string("stream");
+    }
     return resp::simple_string("string");
 }
 
