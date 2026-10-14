@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <cctype>
-#include <iterator>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <variant>
 
 #include "resp.hpp"
@@ -52,11 +56,34 @@ std::string not_an_integer() {
     return resp::error("ERR value is not an integer or out of range");
 }
 
+// Parses a BLPOP timeout in seconds, for example "0", "0.5" or "10". 0 means "wait forever".
+// On success, writes the time into `seconds` and returns nullopt. On failure, returns the error reply.
+std::optional<std::string> parse_timeout(const std::string& text, double& seconds) {
+    // strtod also accepts leading spaces and "nan". Redis rejects them, and so do we.
+    char* end = nullptr;
+    errno = 0;
+    double value = text.empty() || std::isspace(static_cast<unsigned char>(text.front()))
+                       ? NAN
+                       : std::strtod(text.c_str(), &end);
+    if (std::isnan(value) || end != text.c_str() + text.size()) {
+        return resp::error("ERR timeout is not a float or out of range");
+    }
+    if (value < 0) {
+        return resp::error("ERR timeout is negative");
+    }
+    // "inf" and numbers that are too large for a double (ERANGE) are valid numbers, but too large.
+    if (errno == ERANGE || std::isinf(value) || value * 1000 > static_cast<double>(kMaxExpireMilliseconds)) {
+        return resp::error("ERR timeout is out of range");
+    }
+    seconds = value;
+    return std::nullopt;
+}
+
 }  // namespace
 
 CommandExecutor::CommandExecutor(Database& database) : database_(database) {}
 
-std::string CommandExecutor::execute(const std::vector<std::string>& arguments) {
+std::optional<std::string> CommandExecutor::execute(ClientId client, const std::vector<std::string>& arguments) {
     // Command names are case-insensitive: PING, ping and PiNg are the same command.
     std::string name = to_upper(arguments.front());
 
@@ -87,7 +114,61 @@ std::string CommandExecutor::execute(const std::vector<std::string>& arguments) 
     if (name == "LPOP") {
         return lpop(arguments);
     }
+    if (name == "BLPOP") {
+        return blpop(client, arguments);
+    }
     return resp::error("ERR unknown command '" + arguments.front() + "'");
+}
+
+std::vector<DeferredReply> CommandExecutor::take_unblocked_replies(Clock::time_point now) {
+    std::vector<DeferredReply> replies;
+
+    // 1. New elements: give them to the waiting clients, the longest-waiting client first.
+    for (const std::string& key : std::exchange(ready_keys_, {})) {
+        while (blocked_.has_waiters(key)) {
+            Value* value = database_.find(key);
+            List* list = value ? std::get_if<List>(value) : nullptr;
+            if (!list) {
+                // Another command took all the elements, or replaced the list. Keep waiting.
+                break;
+            }
+            ClientId client = blocked_.oldest_waiter(key);
+            blocked_.unblock(client);
+            replies.push_back({client, pop_for_blocked_client(key, *list)});
+        }
+    }
+
+    // 2. Timeouts: the clients that waited too long get a null array.
+    for (ClientId client : blocked_.timed_out(now)) {
+        blocked_.unblock(client);
+        replies.push_back({client, resp::null_array()});
+    }
+
+    return replies;
+}
+
+std::optional<CommandHandler::Clock::time_point> CommandExecutor::next_timeout() const {
+    return blocked_.next_deadline();
+}
+
+void CommandExecutor::forget_client(ClientId client) {
+    blocked_.unblock(client);
+}
+
+void CommandExecutor::notify_list_push(const std::string& key) {
+    if (blocked_.has_waiters(key)) {
+        ready_keys_.push_back(key);
+    }
+}
+
+std::string CommandExecutor::pop_for_blocked_client(const std::string& key, List& list) {
+    std::string element = std::move(list.front());
+    list.pop_front();
+    std::vector<std::string> reply{key, std::move(element)};
+    if (list.empty()) {
+        database_.erase(key);
+    }
+    return resp::array(reply);
 }
 
 // PING [message]
@@ -173,7 +254,9 @@ std::string CommandExecutor::rpush(const std::vector<std::string>& arguments) {
     }
 
     list->insert(list->end(), arguments.begin() + 2, arguments.end());
-    return resp::integer(static_cast<long long>(list->size()));
+    auto length = static_cast<long long>(list->size());
+    notify_list_push(arguments[1]);
+    return resp::integer(length);
 }
 
 // LRANGE key start stop
@@ -225,7 +308,9 @@ std::string CommandExecutor::lpush(const std::vector<std::string>& arguments) {
     for (auto element = arguments.begin() + 2; element != arguments.end(); ++element) {
         list->push_front(*element);
     }
-    return resp::integer(static_cast<long long>(list->size()));
+    auto length = static_cast<long long>(list->size());
+    notify_list_push(arguments[1]);
+    return resp::integer(length);
 }
 
 // LLEN key
@@ -285,6 +370,44 @@ std::string CommandExecutor::lpop(const std::vector<std::string>& arguments) {
         return resp::bulk_string(popped.front());
     }
     return resp::array(popped);
+}
+
+// BLPOP key [key ...] timeout
+// Like LPOP, but if all the lists are empty, the client waits until another client
+// pushes an element, or until the timeout ends.
+std::optional<std::string> CommandExecutor::blpop(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() < 3) {
+        return wrong_number_of_arguments("blpop");
+    }
+
+    double timeout_seconds = 0;
+    if (std::optional<std::string> error = parse_timeout(arguments.back(), timeout_seconds)) {
+        return error;
+    }
+
+    std::vector<std::string> keys(arguments.begin() + 1, arguments.end() - 1);
+
+    // If one of the lists has an element now, BLPOP works like LPOP and does not wait.
+    // Redis checks the keys in the given order.
+    for (const std::string& key : keys) {
+        Value* value = database_.find(key);
+        if (!value) {
+            continue;
+        }
+        auto* list = std::get_if<List>(value);
+        if (!list) {
+            return wrong_type();
+        }
+        return pop_for_blocked_client(key, *list);
+    }
+
+    std::optional<Clock::time_point> deadline;
+    if (timeout_seconds > 0) {
+        deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                      std::chrono::duration<double>(timeout_seconds));
+    }
+    blocked_.block(client, keys, deadline);
+    return std::nullopt;
 }
 
 }  // namespace blazedb

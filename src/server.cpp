@@ -5,8 +5,13 @@
 #include <poll.h>
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <iostream>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -38,7 +43,8 @@ constexpr int kAcceptRetryDelayMs = 100;
 
 }  // namespace
 
-Server::Server(std::uint16_t port) : listen_socket_(::socket(AF_INET, SOCK_STREAM, 0)) {
+Server::Server(std::uint16_t port, CommandHandler& commands)
+    : listen_socket_(::socket(AF_INET, SOCK_STREAM, 0)), commands_(commands) {
     if (!listen_socket_.is_valid()) {
         throw_errno("socket");
     }
@@ -68,7 +74,7 @@ Server::Server(std::uint16_t port) : listen_socket_(::socket(AF_INET, SOCK_STREA
     listen_socket_.set_non_blocking();
 }
 
-void Server::run(const CommandHandler& handle_command) {
+void Server::run() {
     std::vector<pollfd> watched_sockets;
 
     while (true) {
@@ -90,9 +96,8 @@ void Server::run(const CommandHandler& handle_command) {
             watched_sockets.push_back({client_fd, events, 0});
         }
 
-        // Sleep until at least one socket is ready. -1 means "no timeout".
-        int timeout = accept_paused_ ? kAcceptRetryDelayMs : -1;
-        if (::poll(watched_sockets.data(), watched_sockets.size(), timeout) < 0) {
+        // Sleep until at least one socket is ready, or until the next BLPOP timeout.
+        if (::poll(watched_sockets.data(), watched_sockets.size(), poll_timeout_ms()) < 0) {
             if (errno == EINTR) {
                 continue;
             }
@@ -109,10 +114,33 @@ void Server::run(const CommandHandler& handle_command) {
             if (socket.fd == listen_socket_.get()) {
                 accept_client();
             } else {
-                serve_client(socket.fd, socket.revents, handle_command);
+                serve_client(socket.fd, socket.revents);
             }
         }
+
+        // poll() can also wake up because a BLPOP timeout ended. Those clients get
+        // their null reply here. Then we continue each client that stopped waiting.
+        deliver_unblocked_replies();
+        while (!clients_to_resume_.empty()) {
+            int client_fd = clients_to_resume_.front();
+            clients_to_resume_.pop_front();
+            process_client(client_fd);
+        }
     }
+}
+
+int Server::poll_timeout_ms() const {
+    int timeout = -1;  // -1 = sleep until a socket is ready, with no time limit.
+
+    if (std::optional<CommandHandler::Clock::time_point> deadline = commands_.next_timeout()) {
+        // Round up, so that we do not wake up a little before the deadline.
+        auto wait = std::chrono::ceil<std::chrono::milliseconds>(*deadline - CommandHandler::Clock::now());
+        timeout = static_cast<int>(std::clamp<long long>(wait.count(), 0, INT_MAX));
+    }
+    if (accept_paused_) {
+        timeout = timeout < 0 ? kAcceptRetryDelayMs : std::min(timeout, kAcceptRetryDelayMs);
+    }
+    return timeout;
 }
 
 void Server::accept_client() {
@@ -145,31 +173,48 @@ void Server::accept_client() {
     std::cout << "Client connected (fd " << client_fd << ")" << std::endl;
 }
 
-void Server::serve_client(int client_fd, short ready_events, const CommandHandler& handle_command) {
+void Server::serve_client(int client_fd, short ready_events) {
     auto found = clients_.find(client_fd);
     if (found == clients_.end()) {
         return;
     }
     Connection& connection = found->second.connection;
-    resp::CommandParser& parser = found->second.parser;
 
-    try {
-        bool can_read = (ready_events & (POLLIN | POLLHUP | POLLERR)) != 0;
-        if (can_read && !connection.is_closing()) {
+    // We also read from a waiting client. Its new commands stay in the buffer, but
+    // we must see when it disconnects, so that BLPOP does not give it an element.
+    bool can_read = (ready_events & (POLLIN | POLLHUP | POLLERR)) != 0;
+    if (can_read && !connection.is_closing()) {
+        try {
             if (!connection.receive()) {
                 remove_client(client_fd, "disconnected");
                 return;
             }
+        } catch (const std::system_error& error) {
+            remove_client(client_fd, error.what());
+            return;
         }
+    }
 
+    process_client(client_fd);
+}
+
+void Server::process_client(int client_fd) {
+    auto found = clients_.find(client_fd);
+    if (found == clients_.end()) {
+        return;
+    }
+    Client& client = found->second;
+    Connection& connection = client.connection;
+
+    try {
         // Run the commands and send the replies. If the OS takes all replies at once,
         // we can continue with the commands that waited for the reply limit.
         while (true) {
-            bool waiting_for_output = run_commands(connection, parser, handle_command);
+            bool waiting_for_output = run_commands(client_fd, client);
 
             // We check after the parser ran, because the parser makes copies of the new
             // bytes. We count the raw bytes and these copies, so that the limit is true.
-            if (connection.input().size() + parser.buffered_bytes() > kMaxInputBufferSize) {
+            if (connection.input().size() + client.parser.buffered_bytes() > kMaxInputBufferSize) {
                 connection.queue_reply(resp::error("ERR Protocol error: request is too big"));
                 connection.close_after_flush();
             }
@@ -190,17 +235,19 @@ void Server::serve_client(int client_fd, short ready_events, const CommandHandle
     }
 }
 
-bool Server::run_commands(Connection& connection, resp::CommandParser& parser, const CommandHandler& handle_command) {
+bool Server::run_commands(int client_fd, Client& client) {
+    Connection& connection = client.connection;
+
     // TCP is a stream: the input buffer can hold zero, one, or many commands,
     // and the last command can be incomplete. We run each complete command.
-    while (!connection.is_closing()) {
+    while (!connection.is_closing() && !client.blocked) {
         // A client can pipeline many commands with large replies in one small packet.
         // We stop here, and continue when the client has read its replies.
         if (connection.pending_output_size() >= kMaxPendingOutput) {
             return true;
         }
 
-        resp::ParseResult parsed = parser.parse(connection.input());
+        resp::ParseResult parsed = client.parser.parse(connection.input());
 
         if (parsed.status == resp::ParseStatus::kIncomplete) {
             break;
@@ -214,12 +261,34 @@ bool Server::run_commands(Connection& connection, resp::CommandParser& parser, c
         }
 
         connection.consume_input(parsed.bytes_consumed);
-        connection.queue_reply(handle_command(parsed.arguments));
+        std::optional<std::string> reply = commands_.execute(client_fd, parsed.arguments);
+        if (reply) {
+            connection.queue_reply(*reply);
+        } else {
+            client.blocked = true;
+        }
+
+        // Like Redis, we give pushed elements to waiting clients after each command,
+        // so that the next command in this pipeline sees the list after that.
+        deliver_unblocked_replies();
     }
     return false;
 }
 
+void Server::deliver_unblocked_replies() {
+    for (DeferredReply& unblocked : commands_.take_unblocked_replies(CommandHandler::Clock::now())) {
+        auto found = clients_.find(unblocked.client);
+        if (found == clients_.end()) {
+            continue;
+        }
+        found->second.blocked = false;
+        found->second.connection.queue_reply(unblocked.reply);
+        clients_to_resume_.push_back(unblocked.client);
+    }
+}
+
 void Server::remove_client(int client_fd, std::string_view reason) {
+    commands_.forget_client(client_fd);
     // Erasing the Connection runs its destructor, which closes the socket.
     clients_.erase(client_fd);
     std::cout << "Client " << reason << " (fd " << client_fd << ")" << std::endl;

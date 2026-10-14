@@ -1,19 +1,25 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "blocked_clients.hpp"
+#include "command_handler.hpp"
 #include "database.hpp"
 
 namespace blazedb {
 
 // Runs Redis commands against the database and makes their RESP replies.
-class CommandExecutor {
+class CommandExecutor : public CommandHandler {
 public:
     explicit CommandExecutor(Database& database);
 
-    // `arguments[0]` is the command name (any letter case). Returns the RESP reply.
-    std::string execute(const std::vector<std::string>& arguments);
+    // `arguments[0]` is the command name (any letter case).
+    std::optional<std::string> execute(ClientId client, const std::vector<std::string>& arguments) override;
+    std::vector<DeferredReply> take_unblocked_replies(Clock::time_point now) override;
+    std::optional<Clock::time_point> next_timeout() const override;
+    void forget_client(ClientId client) override;
 
 private:
     std::string ping(const std::vector<std::string>& arguments);
@@ -25,8 +31,19 @@ private:
     std::string lpush(const std::vector<std::string>& arguments);
     std::string llen(const std::vector<std::string>& arguments);
     std::string lpop(const std::vector<std::string>& arguments);
+    std::optional<std::string> blpop(ClientId client, const std::vector<std::string>& arguments);
+
+    // Call after an element was added to the list at `key`, so that a waiting client can take it.
+    void notify_list_push(const std::string& key);
+
+    // Removes the first element of the list at `key` and returns the BLPOP reply [key, element].
+    std::string pop_for_blocked_client(const std::string& key, List& list);
 
     Database& database_;
+    BlockedClients blocked_;
+
+    // Keys that got new elements while clients wait for them.
+    std::vector<std::string> ready_keys_;
 };
 
 }  // namespace blazedb

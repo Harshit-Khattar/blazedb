@@ -2,8 +2,6 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
-#include <string>
-#include <vector>
 
 #include "commands.hpp"
 #include "database.hpp"
@@ -24,12 +22,10 @@ int main() {
         blazedb::Database database;
         blazedb::CommandExecutor commands(database);
 
-        blazedb::Server server(kDefaultPort);
+        blazedb::Server server(kDefaultPort, commands);
         std::cout << "BlazeDB is listening on port " << kDefaultPort << std::endl;
 
-        server.run([&commands](const std::vector<std::string>& arguments) {
-            return commands.execute(arguments);
-        });
+        server.run();
     } catch (const std::exception& error) {
         std::cerr << "Fatal error: " << error.what() << std::endl;
         return 1;
