@@ -26,6 +26,7 @@ private:
     std::string echo(const std::vector<std::string>& arguments);
     std::string set(const std::vector<std::string>& arguments);
     std::string get(const std::vector<std::string>& arguments);
+    std::string type(const std::vector<std::string>& arguments);
     std::string rpush(const std::vector<std::string>& arguments);
     std::string lrange(const std::vector<std::string>& arguments);
     std::string lpush(const std::vector<std::string>& arguments);

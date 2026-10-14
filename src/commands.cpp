@@ -99,6 +99,9 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     if (name == "GET") {
         return get(arguments);
     }
+    if (name == "TYPE") {
+        return type(arguments);
+    }
     if (name == "RPUSH") {
         return rpush(arguments);
     }
@@ -239,6 +242,22 @@ std::string CommandExecutor::get(const std::vector<std::string>& arguments) {
         return wrong_type();
     }
     return resp::bulk_string(*text);
+}
+
+// TYPE key
+std::string CommandExecutor::type(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 2) {
+        return wrong_number_of_arguments("type");
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::simple_string("none");
+    }
+    if (std::holds_alternative<List>(*value)) {
+        return resp::simple_string("list");
+    }
+    return resp::simple_string("string");
 }
 
 // RPUSH key element [element ...]
