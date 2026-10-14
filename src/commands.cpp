@@ -120,6 +120,9 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     if (name == "BLPOP") {
         return blpop(client, arguments);
     }
+    if (name == "XADD") {
+        return xadd(arguments);
+    }
     return resp::error("ERR unknown command '" + arguments.front() + "'");
 }
 
@@ -430,6 +433,38 @@ std::optional<std::string> CommandExecutor::blpop(ClientId client, const std::ve
     }
     blocked_.block(client, keys, deadline);
     return std::nullopt;
+}
+
+// XADD key id field value [field value ...]
+// Adds one entry to the stream at `key`, and makes the stream if it does not exist.
+std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
+    // The key, the ID, and at least one field-value pair.
+    if (arguments.size() < 5) {
+        return wrong_number_of_arguments("xadd");
+    }
+
+    // Redis checks the ID before it checks that the fields come in pairs.
+    std::optional<StreamId> id = parse_stream_id(arguments[2]);
+    if (!id) {
+        return resp::error("ERR Invalid stream ID specified as stream command argument");
+    }
+    if ((arguments.size() - 3) % 2 != 0) {
+        return wrong_number_of_arguments("xadd");
+    }
+
+    auto* stream = std::get_if<Stream>(&database_.find_or_insert(arguments[1], Stream{}));
+    if (!stream) {
+        return wrong_type();
+    }
+
+    StreamFields fields;
+    for (std::size_t i = 3; i < arguments.size(); i += 2) {
+        fields.emplace_back(arguments[i], arguments[i + 1]);
+    }
+    stream->entries.push_back(StreamEntry{*id, std::move(fields)});
+    stream->last_id = *id;
+
+    return resp::bulk_string(id->to_string());
 }
 
 }  // namespace blazedb

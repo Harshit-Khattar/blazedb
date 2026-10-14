@@ -7,9 +7,12 @@ namespace blazedb {
 
 namespace {
 
-// Parses the whole of `text` as an unsigned decimal number. Signs, spaces and
-// empty text are not valid.
+// Parses the whole of `text` as an unsigned decimal number. Like Redis, we accept
+// one "+" in front. A "-", spaces and empty text are not valid.
 std::optional<std::uint64_t> parse_unsigned(std::string_view text) {
+    if (text.starts_with('+')) {
+        text.remove_prefix(1);
+    }
     if (text.empty() || text.front() < '0' || text.front() > '9') {
         return std::nullopt;
     }

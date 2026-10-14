@@ -24,7 +24,8 @@ struct StreamId {
 };
 
 // Parses "<milliseconds>-<sequence>", or only "<milliseconds>" (then the sequence is 0).
-// Both parts must be unsigned decimal numbers. Returns nullopt if the text is not an ID.
+// Both parts must be unsigned decimal numbers (a "+" in front is permitted, as in Redis).
+// Returns nullopt if the text is not an ID.
 std::optional<StreamId> parse_stream_id(std::string_view text);
 
 // The field-value pairs of one entry, in the order the client gave them.

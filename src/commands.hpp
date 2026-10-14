@@ -33,6 +33,7 @@ private:
     std::string llen(const std::vector<std::string>& arguments);
     std::string lpop(const std::vector<std::string>& arguments);
     std::optional<std::string> blpop(ClientId client, const std::vector<std::string>& arguments);
+    std::string xadd(const std::vector<std::string>& arguments);
 
     // Call after an element was added to the list at `key`, so that a waiting client can take it.
     void notify_list_push(const std::string& key);
