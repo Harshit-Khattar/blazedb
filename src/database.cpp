@@ -4,14 +4,14 @@
 
 namespace blazedb {
 
-void Database::set(std::string key, std::string value, std::optional<Clock::time_point> expires_at) {
+void Database::set(std::string key, Value value, std::optional<Clock::time_point> expires_at) {
     entries_.insert_or_assign(std::move(key), Entry{std::move(value), expires_at});
 }
 
-std::optional<std::string> Database::get(const std::string& key) {
+Value* Database::find(const std::string& key) {
     auto entry = entries_.find(key);
     if (entry == entries_.end()) {
-        return std::nullopt;
+        return nullptr;
     }
 
     // Lazy expiry: we remove an expired key when someone asks for it.
@@ -19,10 +19,17 @@ std::optional<std::string> Database::get(const std::string& key) {
     const std::optional<Clock::time_point>& expires_at = entry->second.expires_at;
     if (expires_at && Clock::now() >= *expires_at) {
         entries_.erase(entry);
-        return std::nullopt;
+        return nullptr;
     }
 
-    return entry->second.value;
+    return &entry->second.value;
+}
+
+Value& Database::find_or_insert(const std::string& key, Value initial) {
+    if (Value* existing = find(key)) {
+        return *existing;
+    }
+    return entries_.insert_or_assign(key, Entry{std::move(initial), std::nullopt}).first->second.value;
 }
 
 }  // namespace blazedb

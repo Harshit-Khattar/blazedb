@@ -150,4 +150,8 @@ std::string null_bulk_string() {
     return "$-1\r\n";
 }
 
+std::string integer(long long value) {
+    return ":" + std::to_string(value) + "\r\n";
+}
+
 }  // namespace blazedb::resp

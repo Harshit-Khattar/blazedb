@@ -52,5 +52,16 @@ std::string simple_string(std::string_view text);  // +OK\r\n
 std::string error(std::string_view message);       // -ERR something\r\n
 std::string bulk_string(std::string_view data);    // $3\r\nhey\r\n
 std::string null_bulk_string();                    // $-1\r\n  (the "nil" reply)
+std::string integer(long long value);              // :5\r\n
+
+// An array of bulk strings, for example ["a", "b"] is *2\r\n$1\r\na\r\n$1\r\nb\r\n.
+template <typename Strings>
+std::string array(const Strings& items) {
+    std::string reply = "*" + std::to_string(items.size()) + "\r\n";
+    for (const auto& item : items) {
+        reply += bulk_string(item);
+    }
+    return reply;
+}
 
 }  // namespace blazedb::resp

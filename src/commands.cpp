@@ -5,8 +5,10 @@
 #include <charconv>
 #include <chrono>
 #include <optional>
+#include <ranges>
 #include <string_view>
 #include <system_error>
+#include <variant>
 
 #include "resp.hpp"
 
@@ -41,6 +43,14 @@ std::string wrong_number_of_arguments(std::string_view command) {
     return resp::error("ERR wrong number of arguments for '" + std::string(command) + "' command");
 }
 
+std::string wrong_type() {
+    return resp::error("WRONGTYPE Operation against a key holding the wrong kind of value");
+}
+
+std::string not_an_integer() {
+    return resp::error("ERR value is not an integer or out of range");
+}
+
 }  // namespace
 
 CommandExecutor::CommandExecutor(Database& database) : database_(database) {}
@@ -60,6 +70,12 @@ std::string CommandExecutor::execute(const std::vector<std::string>& arguments) 
     }
     if (name == "GET") {
         return get(arguments);
+    }
+    if (name == "RPUSH") {
+        return rpush(arguments);
+    }
+    if (name == "LRANGE") {
+        return lrange(arguments);
     }
     return resp::error("ERR unknown command '" + arguments.front() + "'");
 }
@@ -101,7 +117,7 @@ std::string CommandExecutor::set(const std::vector<std::string>& arguments) {
 
         std::optional<long long> amount = parse_integer(arguments[++i]);
         if (!amount) {
-            return resp::error("ERR value is not an integer or out of range");
+            return not_an_integer();
         }
 
         long long limit = option == "EX" ? kMaxExpireMilliseconds / 1000 : kMaxExpireMilliseconds;
@@ -123,11 +139,64 @@ std::string CommandExecutor::get(const std::vector<std::string>& arguments) {
         return wrong_number_of_arguments("get");
     }
 
-    std::optional<std::string> value = database_.get(arguments[1]);
+    Value* value = database_.find(arguments[1]);
     if (!value) {
         return resp::null_bulk_string();
     }
-    return resp::bulk_string(*value);
+    auto* text = std::get_if<std::string>(value);
+    if (!text) {
+        return wrong_type();
+    }
+    return resp::bulk_string(*text);
+}
+
+// RPUSH key element [element ...]
+std::string CommandExecutor::rpush(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 3) {
+        return wrong_number_of_arguments("rpush");
+    }
+
+    // RPUSH creates the list if the key does not exist.
+    auto* list = std::get_if<List>(&database_.find_or_insert(arguments[1], List{}));
+    if (!list) {
+        return wrong_type();
+    }
+
+    list->insert(list->end(), arguments.begin() + 2, arguments.end());
+    return resp::integer(static_cast<long long>(list->size()));
+}
+
+// LRANGE key start stop
+std::string CommandExecutor::lrange(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 4) {
+        return wrong_number_of_arguments("lrange");
+    }
+
+    std::optional<long long> start = parse_integer(arguments[2]);
+    std::optional<long long> stop = parse_integer(arguments[3]);
+    if (!start || !stop) {
+        return not_an_integer();
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::array(List{});
+    }
+    auto* list = std::get_if<List>(value);
+    if (!list) {
+        return wrong_type();
+    }
+
+    // A negative index counts from the end: -1 is the last element. After that,
+    // we limit both indexes to the list. Both indexes are inclusive.
+    auto length = static_cast<long long>(list->size());
+    long long first = *start < 0 ? std::max(length + *start, 0LL) : *start;
+    long long last = *stop < 0 ? length + *stop : std::min(*stop, length - 1);
+    if (first > last || first >= length) {
+        return resp::array(List{});
+    }
+
+    return resp::array(std::ranges::subrange(list->begin() + first, list->begin() + last + 1));
 }
 
 }  // namespace blazedb

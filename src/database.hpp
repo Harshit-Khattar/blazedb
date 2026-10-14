@@ -1,11 +1,20 @@
 #pragma once
 
 #include <chrono>
+#include <deque>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <variant>
 
 namespace blazedb {
+
+// A Redis list. A deque adds and removes at both ends in O(1), and it also gives
+// O(1) access by index, which LRANGE needs.
+using List = std::deque<std::string>;
+
+// Each key holds exactly one type of value. Commands check the type before they use it.
+using Value = std::variant<std::string, List>;
 
 // The in-memory key-value store.
 class Database {
@@ -14,16 +23,20 @@ public:
     // times stay correct.
     using Clock = std::chrono::steady_clock;
 
-    // Stores `value` under `key`, and replaces any old value and expiry time.
+    // Stores `value` under `key`, and replaces any old value, type and expiry time.
     // With `expires_at`, the key disappears at that time.
-    void set(std::string key, std::string value, std::optional<Clock::time_point> expires_at = std::nullopt);
+    void set(std::string key, Value value, std::optional<Clock::time_point> expires_at = std::nullopt);
 
-    // Returns the value of `key`, or nullopt if the key does not exist or has expired.
-    std::optional<std::string> get(const std::string& key);
+    // Returns the value of `key`, or nullptr if the key does not exist or has expired.
+    // The pointer is valid until the next change to the database.
+    Value* find(const std::string& key);
+
+    // Returns the value of `key`. If the key does not exist, it first stores `initial` there.
+    Value& find_or_insert(const std::string& key, Value initial);
 
 private:
     struct Entry {
-        std::string value;
+        Value value;
         std::optional<Clock::time_point> expires_at;
     };
 
