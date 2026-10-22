@@ -51,6 +51,14 @@ std::optional<StreamId> parse_stream_id(std::string_view text) {
     return StreamId{*milliseconds, *sequence};
 }
 
+std::optional<StreamId> parse_range_id(std::string_view text, RangeEnd end) {
+    std::optional<StreamId> id = parse_stream_id(text);
+    if (id && end == RangeEnd::kEnd && text.find('-') == std::string_view::npos) {
+        id->sequence = std::numeric_limits<std::uint64_t>::max();
+    }
+    return id;
+}
+
 std::optional<RequestedId> parse_requested_id(std::string_view text) {
     if (text == "*") {
         return RequestedId{std::nullopt, std::nullopt};

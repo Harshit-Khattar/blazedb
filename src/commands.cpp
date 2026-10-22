@@ -12,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -81,6 +82,22 @@ std::optional<std::string> parse_timeout(const std::string& text, double& second
     return std::nullopt;
 }
 
+// Encodes stream entries for XRANGE and XREAD. Each entry is an array of two items:
+// the ID, and an array of all fields and values: [id, [field, value, field, value ...]].
+std::string encode_stream_entries(std::span<const StreamEntry> entries) {
+    std::string reply = resp::array_header(entries.size());
+    for (const StreamEntry& entry : entries) {
+        reply += resp::array_header(2);
+        reply += resp::bulk_string(entry.id.to_string());
+        reply += resp::array_header(entry.fields.size() * 2);
+        for (const auto& [field, value] : entry.fields) {
+            reply += resp::bulk_string(field);
+            reply += resp::bulk_string(value);
+        }
+    }
+    return reply;
+}
+
 }  // namespace
 
 CommandExecutor::CommandExecutor(Database& database) : database_(database) {}
@@ -124,6 +141,9 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     }
     if (name == "XADD") {
         return xadd(arguments);
+    }
+    if (name == "XRANGE") {
+        return xrange(arguments);
     }
     return resp::error("ERR unknown command '" + arguments.front() + "'");
 }
@@ -491,6 +511,35 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     stream->last_id = *id;
 
     return resp::bulk_string(id->to_string());
+}
+
+// XRANGE key start end
+// Returns the entries with an ID from `start` to `end`, both included, oldest first.
+std::string CommandExecutor::xrange(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 4) {
+        return wrong_number_of_arguments("xrange");
+    }
+
+    std::optional<StreamId> start = parse_range_id(arguments[2], RangeEnd::kStart);
+    std::optional<StreamId> end = parse_range_id(arguments[3], RangeEnd::kEnd);
+    if (!start || !end) {
+        return resp::error("ERR Invalid stream ID specified as stream command argument");
+    }
+    // Redis also has the COUNT option here. We do not support it yet.
+    if (arguments.size() > 4) {
+        return resp::error("ERR syntax error");
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::array_header(0);
+    }
+    auto* stream = std::get_if<Stream>(value);
+    if (!stream) {
+        return wrong_type();
+    }
+
+    return encode_stream_entries(stream->range(*start, *end));
 }
 
 }  // namespace blazedb

@@ -29,6 +29,13 @@ struct StreamId {
 // Returns nullopt if the text is not an ID.
 std::optional<StreamId> parse_stream_id(std::string_view text);
 
+// Which end of a range an ID belongs to.
+enum class RangeEnd { kStart, kEnd };
+
+// Parses one end of an XRANGE range. An ID without a sequence ("5") covers the whole
+// millisecond: it means 5-0 as the start, and 5-<largest sequence> as the end.
+std::optional<StreamId> parse_range_id(std::string_view text, RangeEnd end);
+
 // The ID that a client gives to XADD. A part is nullopt when the server must choose it:
 //   "5-3" -> {5, 3}      "5" -> {5, 0}      "5-*" -> {5, nullopt}      "*" -> {nullopt, nullopt}
 struct RequestedId {
