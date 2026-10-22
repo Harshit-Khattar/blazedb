@@ -139,7 +139,7 @@ std::string encode_stream_entries(std::span<const StreamEntry> entries) {
 
 }  // namespace
 
-CommandExecutor::CommandExecutor(Database& database) : database_(database) {}
+CommandExecutor::CommandExecutor(Database& database, const Config& config) : database_(database), config_(config) {}
 
 std::optional<std::string> CommandExecutor::execute(ClientId client, const std::vector<std::string>& arguments) {
     // Command names are case-insensitive: PING, ping and PiNg are the same command.
@@ -204,6 +204,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     }
     if (name == "KEYS") {
         return keys(arguments);
+    }
+    if (name == "CONFIG") {
+        return config(arguments);
     }
     if (name == "INCR") {
         return incr(arguments);
@@ -596,6 +599,49 @@ std::string CommandExecutor::keys(const std::vector<std::string>& arguments) {
         }
     }
     return resp::array(matches);
+}
+
+// CONFIG GET parameter [parameter ...]
+// Returns the name and the value of each matching setting: [name, value, name, value ...].
+std::string CommandExecutor::config(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 2) {
+        return wrong_number_of_arguments("config");
+    }
+    std::string subcommand = to_upper(arguments[1]);
+    if (subcommand != "GET") {
+        return resp::error("ERR unknown subcommand '" + arguments[1] + "'. Try CONFIG HELP.");
+    }
+    if (arguments.size() < 3) {
+        return wrong_number_of_arguments("config|get");
+    }
+
+    std::vector<std::string> reply;
+    std::vector<const std::string*> added;  // Each setting appears once, also if two patterns match it.
+    auto add = [&](const std::string& name, const std::string& value) {
+        if (std::ranges::find(added, &value) == added.end()) {
+            added.push_back(&value);
+            reply.push_back(name);
+            reply.push_back(value);
+        }
+    };
+
+    for (auto argument = arguments.begin() + 2; argument != arguments.end(); ++argument) {
+        bool is_pattern = argument->find_first_of("*?[") != std::string::npos;
+        if (!is_pattern) {
+            // Like Redis, an exact name is found in any letter case, and the reply repeats
+            // the name as the client wrote it.
+            if (const std::string* value = config_.find(*argument)) {
+                add(*argument, *value);
+            }
+            continue;
+        }
+        for (const auto& [name, value] : config_.parameters()) {
+            if (glob_match(*argument, name, /*ignore_case=*/true)) {
+                add(name, value);
+            }
+        }
+    }
+    return resp::array(reply);
 }
 
 // INCR key

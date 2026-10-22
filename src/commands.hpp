@@ -9,6 +9,7 @@
 
 #include "blocked_clients.hpp"
 #include "command_handler.hpp"
+#include "config.hpp"
 #include "database.hpp"
 
 namespace blazedb {
@@ -16,7 +17,7 @@ namespace blazedb {
 // Runs Redis commands against the database and makes their RESP replies.
 class CommandExecutor : public CommandHandler {
 public:
-    explicit CommandExecutor(Database& database);
+    CommandExecutor(Database& database, const Config& config);
 
     // `arguments[0]` is the command name (any letter case).
     std::optional<std::string> execute(ClientId client, const std::vector<std::string>& arguments) override;
@@ -57,6 +58,7 @@ private:
     std::string get(const std::vector<std::string>& arguments);
     std::string type(const std::vector<std::string>& arguments);
     std::string keys(const std::vector<std::string>& arguments);
+    std::string config(const std::vector<std::string>& arguments);
     std::string incr(const std::vector<std::string>& arguments);
     std::string rpush(const std::vector<std::string>& arguments);
     std::string lrange(const std::vector<std::string>& arguments);
@@ -81,6 +83,7 @@ private:
     std::string pop_for_blocked_client(const std::string& key, List& list);
 
     Database& database_;
+    const Config& config_;
 
     // The two kinds of waiting are separate. BLPOP gives each element to ONE client.
     // XREAD does not remove entries, so a new entry wakes ALL the readers of the stream.

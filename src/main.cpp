@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "commands.hpp"
+#include "config.hpp"
 #include "database.hpp"
 #include "server.hpp"
 
@@ -13,14 +14,16 @@ constexpr std::uint16_t kDefaultPort = 6379;
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     // By default, the OS kills a process that writes to a socket the client already
     // closed. We want send() to return an error that we can handle instead.
     std::signal(SIGPIPE, SIG_IGN);
 
     try {
+        blazedb::Config config = blazedb::Config::from_arguments(argc, argv);
+
         blazedb::Database database;
-        blazedb::CommandExecutor commands(database);
+        blazedb::CommandExecutor commands(database, config);
 
         blazedb::Server server(kDefaultPort, commands);
         std::cout << "BlazeDB is listening on port " << kDefaultPort << std::endl;
