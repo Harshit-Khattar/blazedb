@@ -24,6 +24,20 @@ namespace blazedb {
 
 namespace {
 
+// The most memory that the commands of one transaction can use. The same as the
+// server's limit for unprocessed input of one client.
+constexpr std::size_t kMaxTransactionBytes = 1024 * 1024 * 1024;
+
+// Memory of one queued command: its text, plus the bookkeeping of each std::string,
+// so that many tiny arguments also count.
+std::size_t queued_size(const std::vector<std::string>& command) {
+    std::size_t bytes = sizeof(command);
+    for (const std::string& argument : command) {
+        bytes += sizeof(std::string) + argument.size();
+    }
+    return bytes;
+}
+
 // steady_clock keeps nanoseconds in a 64-bit integer (about 292 years).
 // We refuse expiry times that could overflow it.
 constexpr long long kMaxExpireMilliseconds =
@@ -134,7 +148,20 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     // commands that control the transaction run at once.
     auto transaction = transactions_.find(client);
     if (transaction != transactions_.end() && name != "EXEC" && name != "MULTI") {
-        transaction->second.push_back(arguments);
+        Transaction& queue = transaction->second;
+        if (queue.failed) {
+            // Like Redis, later commands still reply QUEUED, but EXEC will not run them.
+            return resp::simple_string("QUEUED");
+        }
+        std::size_t size = queued_size(arguments);
+        if (queue.bytes + size > kMaxTransactionBytes) {
+            queue.failed = true;
+            queue.commands = {};  // Free the memory at once.
+            queue.bytes = 0;
+            return resp::error("ERR transaction is too big");
+        }
+        queue.commands.push_back(arguments);
+        queue.bytes += size;
         return resp::simple_string("QUEUED");
     }
 
@@ -313,8 +340,12 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
     if (transaction == transactions_.end()) {
         return resp::error("ERR EXEC without MULTI");
     }
-    std::vector<std::vector<std::string>> queued = std::move(transaction->second);
+    Transaction finished = std::move(transaction->second);
     transactions_.erase(transaction);
+    if (finished.failed) {
+        return resp::error("EXECABORT Transaction discarded because of previous errors.");
+    }
+    const std::vector<std::vector<std::string>>& queued = finished.commands;
 
     // The server has one thread, so no other client's command can run between these
     // commands. That is what makes the transaction atomic.

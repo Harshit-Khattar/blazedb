@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -74,9 +75,19 @@ private:
     // What each waiting XREAD client wants to read, so that we can make its reply later.
     std::unordered_map<ClientId, std::vector<StreamRead>> blocked_reads_;
 
-    // Clients that sent MULTI and not yet EXEC. The value is the queue of their commands.
-    // Each client has its own queue, so many transactions can be open at the same time.
-    std::unordered_map<ClientId, std::vector<std::vector<std::string>>> transactions_;
+    // An open transaction: the commands that wait for EXEC.
+    struct Transaction {
+        std::vector<std::vector<std::string>> commands;
+        // Memory that the queue uses. It has a limit, because queued commands are no
+        // longer in the input buffer, where the server's memory limit counts them.
+        std::size_t bytes = 0;
+        // True after a command could not be queued. Then EXEC runs nothing.
+        bool failed = false;
+    };
+
+    // Clients that sent MULTI and not yet EXEC. Each client has its own queue, so many
+    // transactions can be open at the same time.
+    std::unordered_map<ClientId, Transaction> transactions_;
 
     // Keys that got new elements or entries while clients wait for them.
     std::vector<std::string> ready_lists_;
