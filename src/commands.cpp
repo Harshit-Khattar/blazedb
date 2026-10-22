@@ -338,10 +338,13 @@ std::string CommandExecutor::multi(ClientId client, const std::vector<std::strin
 
 // EXEC
 // Runs all the commands of the client's transaction, and returns an array with their replies.
+// If a key that the client watches changed since WATCH, nothing runs and the reply is nil.
 std::string CommandExecutor::exec(ClientId client, const std::vector<std::string>& arguments) {
     if (arguments.size() != 1) {
         // Redis ends the transaction for this error, also when there is no transaction.
-        transactions_.erase(client);
+        if (transactions_.erase(client) > 0) {
+            unwatch_all(client);
+        }
         return resp::error("EXECABORT Transaction discarded because of: wrong number of arguments for 'exec' command");
     }
 
@@ -351,8 +354,19 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
     }
     Transaction finished = std::move(transaction->second);
     transactions_.erase(transaction);
+
+    // WATCH protects one transaction only. After this EXEC, the client watches nothing,
+    // also when the transaction does not run.
+    bool watched_key_changed = watched_keys_changed(client);
+    unwatch_all(client);
+
     if (finished.failed) {
         return resp::error("EXECABORT Transaction discarded because of previous errors.");
+    }
+    if (watched_key_changed) {
+        // Optimistic locking: another command changed a watched key, so the commands
+        // were planned with old data. Nothing runs, and the client can try again.
+        return resp::null_array();
     }
     const std::vector<std::vector<std::string>>& queued = finished.commands;
 
@@ -412,6 +426,24 @@ std::string CommandExecutor::watch(ClientId client, const std::vector<std::strin
         }
     }
     return resp::simple_string("OK");
+}
+
+bool CommandExecutor::watched_keys_changed(ClientId client) {
+    auto state = watches_.find(client);
+    if (state == watches_.end()) {
+        return false;
+    }
+    if (state->second.modified) {
+        return true;
+    }
+    // An expiry does not go through touch(), but Redis counts it as a change too. A key
+    // that existed at WATCH and is gone now has expired.
+    for (const auto& [key, existed] : state->second.existed) {
+        if (existed && database_.find(key) == nullptr) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void CommandExecutor::touch(const std::string& key) {
