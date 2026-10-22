@@ -34,6 +34,7 @@ enum class RangeEnd { kStart, kEnd };
 
 // Parses one end of an XRANGE range. An ID without a sequence ("5") covers the whole
 // millisecond: it means 5-0 as the start, and 5-<largest sequence> as the end.
+// "-" is the smallest possible ID, and "+" is the largest.
 std::optional<StreamId> parse_range_id(std::string_view text, RangeEnd end);
 
 // The ID that a client gives to XADD. A part is nullopt when the server must choose it:

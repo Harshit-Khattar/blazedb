@@ -52,9 +52,18 @@ std::optional<StreamId> parse_stream_id(std::string_view text) {
 }
 
 std::optional<StreamId> parse_range_id(std::string_view text, RangeEnd end) {
+    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+    // Both symbols are valid at both ends. For example, "XRANGE key + -" is an empty range.
+    if (text == "-") {
+        return StreamId{0, 0};
+    }
+    if (text == "+") {
+        return StreamId{kMax, kMax};
+    }
+
     std::optional<StreamId> id = parse_stream_id(text);
     if (id && end == RangeEnd::kEnd && text.find('-') == std::string_view::npos) {
-        id->sequence = std::numeric_limits<std::uint64_t>::max();
+        id->sequence = kMax;
     }
     return id;
 }

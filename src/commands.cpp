@@ -515,6 +515,7 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
 
 // XRANGE key start end
 // Returns the entries with an ID from `start` to `end`, both included, oldest first.
+// "-" as the start means the first entry, and "+" as the end means the last entry.
 std::string CommandExecutor::xrange(const std::vector<std::string>& arguments) {
     if (arguments.size() < 4) {
         return wrong_number_of_arguments("xrange");
