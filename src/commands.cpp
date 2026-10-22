@@ -145,6 +145,9 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     if (name == "TYPE") {
         return type(arguments);
     }
+    if (name == "INCR") {
+        return incr(arguments);
+    }
     if (name == "RPUSH") {
         return rpush(arguments);
     }
@@ -349,6 +352,38 @@ std::string CommandExecutor::type(const std::vector<std::string>& arguments) {
         return resp::simple_string("stream");
     }
     return resp::simple_string("string");
+}
+
+// INCR key
+// Adds 1 to the number at `key` and returns the new number. Redis keeps numbers as
+// strings, so "41" becomes "42". A missing key counts as 0, so the result is 1.
+std::string CommandExecutor::incr(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 2) {
+        return wrong_number_of_arguments("incr");
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        database_.set(arguments[1], std::string("1"));
+        return resp::integer(1);
+    }
+    auto* text = std::get_if<std::string>(value);
+    if (!text) {
+        return wrong_type();
+    }
+
+    std::optional<long long> number = parse_integer(*text);
+    if (!number) {
+        return not_an_integer();
+    }
+    if (*number == std::numeric_limits<long long>::max()) {
+        return resp::error("ERR increment or decrement would overflow");
+    }
+
+    // We change the string in place, so the key keeps its expiry time, as in Redis.
+    long long result = *number + 1;
+    *text = std::to_string(result);
+    return resp::integer(result);
 }
 
 // RPUSH key element [element ...]
