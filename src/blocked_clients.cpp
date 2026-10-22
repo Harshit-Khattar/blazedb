@@ -41,6 +41,14 @@ bool BlockedClients::has_waiters(const std::string& key) const {
     return queues_.contains(key);
 }
 
+std::vector<ClientId> BlockedClients::waiters(const std::string& key) const {
+    auto queue = queues_.find(key);
+    if (queue == queues_.end()) {
+        return {};
+    }
+    return {queue->second.begin(), queue->second.end()};
+}
+
 std::vector<ClientId> BlockedClients::timed_out(Clock::time_point now) const {
     std::vector<ClientId> clients;
     for (const auto& [deadline, client] : deadlines_) {

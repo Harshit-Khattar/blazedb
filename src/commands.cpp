@@ -82,6 +82,24 @@ std::optional<std::string> parse_timeout(const std::string& text, double& second
     return std::nullopt;
 }
 
+// Parses an XREAD BLOCK timeout in milliseconds, for example "0" or "1000". 0 means
+// "wait forever". On success, writes the time into `milliseconds` and returns nullopt.
+// On failure, returns the error reply.
+std::optional<std::string> parse_block_timeout(const std::string& text, long long& milliseconds) {
+    std::optional<long long> value = parse_integer(text);
+    if (!value) {
+        return resp::error("ERR timeout is not an integer or out of range");
+    }
+    if (*value < 0) {
+        return resp::error("ERR timeout is negative");
+    }
+    if (*value > kMaxExpireMilliseconds) {
+        return resp::error("ERR timeout is out of range");
+    }
+    milliseconds = *value;
+    return std::nullopt;
+}
+
 // Encodes stream entries for XRANGE and XREAD. Each entry is an array of two items:
 // the ID, and an array of all fields and values: [id, [field, value, field, value ...]].
 std::string encode_stream_entries(std::span<const StreamEntry> entries) {
@@ -146,7 +164,7 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
         return xrange(arguments);
     }
     if (name == "XREAD") {
-        return xread(arguments);
+        return xread(client, arguments);
     }
     return resp::error("ERR unknown command '" + arguments.front() + "'");
 }
@@ -154,24 +172,47 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
 std::vector<DeferredReply> CommandExecutor::take_unblocked_replies(Clock::time_point now) {
     std::vector<DeferredReply> replies;
 
-    // 1. New elements: give them to the waiting clients, the longest-waiting client first.
-    for (const std::string& key : std::exchange(ready_keys_, {})) {
-        while (blocked_.has_waiters(key)) {
+    // 1. New list elements: give each one to a waiting client, the longest-waiting first.
+    for (const std::string& key : std::exchange(ready_lists_, {})) {
+        while (list_waiters_.has_waiters(key)) {
             Value* value = database_.find(key);
             List* list = value ? std::get_if<List>(value) : nullptr;
             if (!list) {
                 // Another command took all the elements, or replaced the list. Keep waiting.
                 break;
             }
-            ClientId client = blocked_.oldest_waiter(key);
-            blocked_.unblock(client);
+            ClientId client = list_waiters_.oldest_waiter(key);
+            list_waiters_.unblock(client);
             replies.push_back({client, pop_for_blocked_client(key, *list)});
         }
     }
 
-    // 2. Timeouts: the clients that waited too long get a null array.
-    for (ClientId client : blocked_.timed_out(now)) {
-        blocked_.unblock(client);
+    // 2. New stream entries: every reader of the stream can get them.
+    for (const std::string& key : std::exchange(ready_streams_, {})) {
+        for (ClientId client : stream_waiters_.waiters(key)) {
+            auto reads = blocked_reads_.find(client);
+            if (reads == blocked_reads_.end()) {
+                continue;  // Already served, because it waits for this key more than once.
+            }
+            // The new entry can still be older than the ID that the client asked for.
+            std::optional<std::string> reply = read_streams(reads->second);
+            if (!reply) {
+                continue;
+            }
+            stream_waiters_.unblock(client);
+            blocked_reads_.erase(reads);
+            replies.push_back({client, std::move(*reply)});
+        }
+    }
+
+    // 3. Timeouts: the clients that waited too long get a null array.
+    for (ClientId client : list_waiters_.timed_out(now)) {
+        list_waiters_.unblock(client);
+        replies.push_back({client, resp::null_array()});
+    }
+    for (ClientId client : stream_waiters_.timed_out(now)) {
+        stream_waiters_.unblock(client);
+        blocked_reads_.erase(client);
         replies.push_back({client, resp::null_array()});
     }
 
@@ -179,16 +220,29 @@ std::vector<DeferredReply> CommandExecutor::take_unblocked_replies(Clock::time_p
 }
 
 std::optional<CommandHandler::Clock::time_point> CommandExecutor::next_timeout() const {
-    return blocked_.next_deadline();
+    std::optional<Clock::time_point> list_deadline = list_waiters_.next_deadline();
+    std::optional<Clock::time_point> stream_deadline = stream_waiters_.next_deadline();
+    if (list_deadline && stream_deadline) {
+        return std::min(*list_deadline, *stream_deadline);
+    }
+    return list_deadline ? list_deadline : stream_deadline;
 }
 
 void CommandExecutor::forget_client(ClientId client) {
-    blocked_.unblock(client);
+    list_waiters_.unblock(client);
+    stream_waiters_.unblock(client);
+    blocked_reads_.erase(client);
 }
 
 void CommandExecutor::notify_list_push(const std::string& key) {
-    if (blocked_.has_waiters(key)) {
-        ready_keys_.push_back(key);
+    if (list_waiters_.has_waiters(key)) {
+        ready_lists_.push_back(key);
+    }
+}
+
+void CommandExecutor::notify_stream_add(const std::string& key) {
+    if (stream_waiters_.has_waiters(key)) {
+        ready_streams_.push_back(key);
     }
 }
 
@@ -456,7 +510,7 @@ std::optional<std::string> CommandExecutor::blpop(ClientId client, const std::ve
         deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(
                                       std::chrono::duration<double>(timeout_seconds));
     }
-    blocked_.block(client, keys, deadline);
+    list_waiters_.block(client, keys, deadline);
     return std::nullopt;
 }
 
@@ -512,6 +566,7 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     }
     stream->entries.push_back(StreamEntry{*id, std::move(fields)});
     stream->last_id = *id;
+    notify_stream_add(arguments[1]);
 
     return resp::bulk_string(id->to_string());
 }
@@ -546,18 +601,30 @@ std::string CommandExecutor::xrange(const std::vector<std::string>& arguments) {
     return encode_stream_entries(stream->range(*start, *end));
 }
 
-// XREAD STREAMS key [key ...] id [id ...]
+// XREAD [BLOCK milliseconds] STREAMS key [key ...] id [id ...]
 // For each stream, returns the entries with an ID greater than the given ID.
 // The keys come first, and then one ID for each key, in the same order.
-std::string CommandExecutor::xread(const std::vector<std::string>& arguments) {
+// With BLOCK, if no stream has new entries, the client waits for the next XADD.
+std::optional<std::string> CommandExecutor::xread(ClientId client, const std::vector<std::string>& arguments) {
     if (arguments.size() < 4) {
         return wrong_number_of_arguments("xread");
     }
 
-    // Find the STREAMS keyword. Everything after it is the keys and the IDs.
+    // The options come before the STREAMS keyword. Everything after it is the keys and the IDs.
+    std::optional<long long> block_milliseconds;
     std::size_t first_key = 0;
     for (std::size_t i = 1; i < arguments.size(); ++i) {
-        if (to_upper(arguments[i]) == "STREAMS") {
+        std::string option = to_upper(arguments[i]);
+        bool has_value = i + 1 < arguments.size();
+        if (option == "BLOCK" && has_value) {
+            long long milliseconds = 0;
+            if (std::optional<std::string> error = parse_block_timeout(arguments[++i], milliseconds)) {
+                return error;
+            }
+            block_milliseconds = milliseconds;
+            continue;
+        }
+        if (option == "STREAMS") {
             first_key = i + 1;
             break;
         }
@@ -574,6 +641,7 @@ std::string CommandExecutor::xread(const std::vector<std::string>& arguments) {
     std::size_t stream_count = (arguments.size() - first_key) / 2;
 
     std::vector<StreamRead> reads;
+    std::vector<std::string> keys;
     for (std::size_t i = 0; i < stream_count; ++i) {
         const std::string& key = arguments[first_key + i];
         const std::string& id_text = arguments[first_key + stream_count + i];
@@ -587,10 +655,25 @@ std::string CommandExecutor::xread(const std::vector<std::string>& arguments) {
             return resp::error("ERR Invalid stream ID specified as stream command argument");
         }
         reads.push_back({key, *after});
+        keys.push_back(key);
     }
 
-    // No new entries in any stream: the reply is a null array.
-    return read_streams(reads).value_or(resp::null_array());
+    if (std::optional<std::string> reply = read_streams(reads)) {
+        return reply;
+    }
+    if (!block_milliseconds) {
+        // No new entries in any stream, and no BLOCK: the reply is a null array.
+        return resp::null_array();
+    }
+
+    // Wait. The next XADD to one of the keys wakes the client (see take_unblocked_replies).
+    std::optional<Clock::time_point> deadline;
+    if (*block_milliseconds > 0) {
+        deadline = Clock::now() + std::chrono::milliseconds(*block_milliseconds);
+    }
+    stream_waiters_.block(client, keys, deadline);
+    blocked_reads_[client] = std::move(reads);
+    return std::nullopt;
 }
 
 std::optional<std::string> CommandExecutor::read_streams(const std::vector<StreamRead>& reads) {

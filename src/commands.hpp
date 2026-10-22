@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "blocked_clients.hpp"
@@ -41,7 +42,7 @@ private:
     std::optional<std::string> blpop(ClientId client, const std::vector<std::string>& arguments);
     std::string xadd(const std::vector<std::string>& arguments);
     std::string xrange(const std::vector<std::string>& arguments);
-    std::string xread(const std::vector<std::string>& arguments);
+    std::optional<std::string> xread(ClientId client, const std::vector<std::string>& arguments);
 
     // The XREAD reply for `reads`, or nullopt if no stream has new entries.
     std::optional<std::string> read_streams(const std::vector<StreamRead>& reads);
@@ -49,14 +50,25 @@ private:
     // Call after an element was added to the list at `key`, so that a waiting client can take it.
     void notify_list_push(const std::string& key);
 
+    // Call after an entry was added to the stream at `key`, so that waiting readers get it.
+    void notify_stream_add(const std::string& key);
+
     // Removes the first element of the list at `key` and returns the BLPOP reply [key, element].
     std::string pop_for_blocked_client(const std::string& key, List& list);
 
     Database& database_;
-    BlockedClients blocked_;
 
-    // Keys that got new elements while clients wait for them.
-    std::vector<std::string> ready_keys_;
+    // The two kinds of waiting are separate. BLPOP gives each element to ONE client.
+    // XREAD does not remove entries, so a new entry wakes ALL the readers of the stream.
+    BlockedClients list_waiters_;
+    BlockedClients stream_waiters_;
+
+    // What each waiting XREAD client wants to read, so that we can make its reply later.
+    std::unordered_map<ClientId, std::vector<StreamRead>> blocked_reads_;
+
+    // Keys that got new elements or entries while clients wait for them.
+    std::vector<std::string> ready_lists_;
+    std::vector<std::string> ready_streams_;
 };
 
 }  // namespace blazedb

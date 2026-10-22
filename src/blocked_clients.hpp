@@ -13,7 +13,7 @@
 
 namespace blazedb {
 
-// Keeps track of the clients that wait in BLPOP: which keys each client waits for,
+// Keeps track of the clients that wait in a blocking command (BLPOP, XREAD BLOCK): which keys each client waits for,
 // in which order the clients started to wait, and when each one times out.
 class BlockedClients {
 public:
@@ -29,6 +29,10 @@ public:
 
     // The client that has waited longest for `key`. Call only if has_waiters(key) is true.
     ClientId oldest_waiter(const std::string& key) const { return queues_.at(key).front(); }
+
+    // All the clients that wait for `key`, the longest-waiting first. It is a copy, so the
+    // caller can unblock clients while it goes through the result.
+    std::vector<ClientId> waiters(const std::string& key) const;
 
     // The clients whose deadline is at or before `now`.
     std::vector<ClientId> timed_out(Clock::time_point now) const;
