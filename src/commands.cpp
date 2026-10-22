@@ -36,7 +36,13 @@ std::string to_upper(std::string_view text) {
     return upper;
 }
 
+// Parses `text` as a 64-bit integer with the same rules as Redis: an optional "-", then
+// digits with no leading zero. "0" is valid, but "07", "-0", "+5" and " 5" are not.
 std::optional<long long> parse_integer(std::string_view text) {
+    std::string_view digits = text.starts_with('-') ? text.substr(1) : text;
+    if (digits.empty() || (digits.front() == '0' && text.size() > 1)) {
+        return std::nullopt;
+    }
     long long value = 0;
     const char* end = text.data() + text.size();
     auto [parsed_end, error] = std::from_chars(text.data(), end, value);
