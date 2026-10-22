@@ -1,5 +1,6 @@
 #include "rdb.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -20,8 +21,33 @@ constexpr std::uint8_t kOpExpireMilliseconds = 0xFC;  // The next key expires at
 constexpr std::uint8_t kOpAuxiliary = 0xFA;   // A metadata field: name and value.
 constexpr std::uint8_t kOpResizeDb = 0xFB;    // Hash table sizes (a hint, we do not need it).
 constexpr std::uint8_t kOpSelectDb = 0xFE;    // The keys that follow are in this database.
-constexpr std::uint8_t kOpEndOfFile = 0xFF;   // The end. An 8-byte checksum follows.
+constexpr std::uint8_t kOpEndOfFile = 0xFF;   // The end. An 8-byte CRC-64 checksum follows.
 constexpr std::uint8_t kTypeString = 0x00;    // A key with a string value.
+
+// CRC-64 with the "Jones" polynomial, the checksum that Redis writes at the end of an RDB
+// file. A table of 256 values lets us process one byte in each step.
+std::uint64_t crc64(std::string_view bytes) {
+    static const std::array<std::uint64_t, 256> table = [] {
+        // The bits of 0xad93d23594c935a9 in reverse order, because this CRC reads the
+        // lowest bit of each byte first.
+        constexpr std::uint64_t kReflectedPolynomial = 0x95ac9329ac4bc9b5;
+        std::array<std::uint64_t, 256> values{};
+        for (std::uint64_t byte = 0; byte < 256; ++byte) {
+            std::uint64_t crc = byte;
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc & 1) ? (crc >> 1) ^ kReflectedPolynomial : crc >> 1;
+            }
+            values[byte] = crc;
+        }
+        return values;
+    }();
+
+    std::uint64_t crc = 0;
+    for (char byte : bytes) {
+        crc = table[(crc ^ static_cast<std::uint8_t>(byte)) & 0xFF] ^ (crc >> 8);
+    }
+    return crc;
+}
 
 [[noreturn]] void fail(const std::string& message) {
     throw std::runtime_error("RDB file: " + message);
@@ -49,6 +75,8 @@ public:
     }
 
     // An unsigned number with the smallest byte first (little-endian).
+    std::size_t position() const { return position_; }
+
     std::uint64_t read_little_endian(std::size_t byte_count) {
         std::uint64_t value = 0;
         for (std::size_t i = 0; i < byte_count; ++i) {
@@ -186,8 +214,16 @@ void load(std::string_view data, Database& database) {
                 reader.read_length();  // Number of keys.
                 reader.read_length();  // Number of keys with an expiry.
                 break;
-            case kOpEndOfFile:
+            case kOpEndOfFile: {
+                // The checksum covers every byte before it, including this 0xFF.
+                std::uint64_t computed = crc64(data.substr(0, reader.position()));
+                std::uint64_t stored = reader.read_little_endian(8);
+                // Like Redis, 0 means that the writer did not calculate a checksum.
+                if (stored != 0 && stored != computed) {
+                    fail("the checksum is wrong, so the file is damaged");
+                }
                 return;
+            }
             case kTypeString: {
                 std::string key = reader.read_string();
                 std::string value = reader.read_string();
