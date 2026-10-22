@@ -14,6 +14,7 @@ add_executable(blazedb
     src/commands.cpp
     src/connection.cpp
     src/database.cpp
+    src/glob.cpp
     src/main.cpp
     src/resp.cpp
     src/server.cpp
