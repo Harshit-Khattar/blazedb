@@ -183,6 +183,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "WATCH") {
         return watch(client, arguments);
     }
+    if (name == "UNWATCH") {
+        return unwatch(client, arguments);
+    }
     if (name == "PING") {
         return ping(arguments);
     }
@@ -454,6 +457,16 @@ void CommandExecutor::touch(const std::string& key) {
     for (ClientId client : clients->second) {
         watches_[client].modified = true;
     }
+}
+
+// UNWATCH
+// Stops watching all keys. Inside MULTI it is queued like other commands, as in Redis.
+std::string CommandExecutor::unwatch(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() != 1) {
+        return wrong_number_of_arguments("unwatch");
+    }
+    unwatch_all(client);
+    return resp::simple_string("OK");
 }
 
 void CommandExecutor::unwatch_all(ClientId client) {

@@ -39,6 +39,7 @@ private:
     std::string exec(ClientId client, const std::vector<std::string>& arguments);
     std::string discard(ClientId client, const std::vector<std::string>& arguments);
     std::string watch(ClientId client, const std::vector<std::string>& arguments);
+    std::string unwatch(ClientId client, const std::vector<std::string>& arguments);
 
     // Removes all the keys that `client` watches.
     void unwatch_all(ClientId client);
