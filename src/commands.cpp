@@ -129,6 +129,15 @@ CommandExecutor::CommandExecutor(Database& database) : database_(database) {}
 std::optional<std::string> CommandExecutor::execute(ClientId client, const std::vector<std::string>& arguments) {
     // Command names are case-insensitive: PING, ping and PiNg are the same command.
     std::string name = to_upper(arguments.front());
+
+    // Inside a transaction, commands wait in the client's queue until EXEC. Only the
+    // commands that control the transaction run at once.
+    auto transaction = transactions_.find(client);
+    if (transaction != transactions_.end() && name != "EXEC" && name != "MULTI") {
+        transaction->second.push_back(arguments);
+        return resp::simple_string("QUEUED");
+    }
+
     return run_command(client, name, arguments);
 }
 
@@ -277,7 +286,8 @@ std::string CommandExecutor::pop_for_blocked_client(const std::string& key, List
 }
 
 // MULTI
-// Starts a transaction: the client's next commands are queued, and EXEC runs them.
+// Starts a transaction: the client's next commands are queued, and EXEC runs them all
+// together, with no other client's command between them.
 std::string CommandExecutor::multi(ClientId client, const std::vector<std::string>& arguments) {
     if (arguments.size() != 1) {
         return wrong_number_of_arguments("multi");
@@ -303,8 +313,25 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
     if (transaction == transactions_.end()) {
         return resp::error("ERR EXEC without MULTI");
     }
+    std::vector<std::vector<std::string>> queued = std::move(transaction->second);
     transactions_.erase(transaction);
-    return resp::array_header(0);
+
+    // The server has one thread, so no other client's command can run between these
+    // commands. That is what makes the transaction atomic.
+    std::string reply = resp::array_header(queued.size());
+    for (const std::vector<std::string>& command : queued) {
+        std::optional<std::string> result = run_command(client, to_upper(command.front()), command);
+        if (!result) {
+            // A blocking command (BLPOP, XREAD BLOCK) cannot wait inside a transaction,
+            // because the other commands would wait too. Like Redis, it replies nil at once.
+            list_waiters_.unblock(client);
+            stream_waiters_.unblock(client);
+            blocked_reads_.erase(client);
+            result = resp::null_array();
+        }
+        reply += *result;
+    }
+    return reply;
 }
 
 // PING [message]
