@@ -605,6 +605,7 @@ std::string CommandExecutor::xrange(const std::vector<std::string>& arguments) {
 // For each stream, returns the entries with an ID greater than the given ID.
 // The keys come first, and then one ID for each key, in the same order.
 // With BLOCK, if no stream has new entries, the client waits for the next XADD.
+// The ID "$" means "only entries that are added from now on".
 std::optional<std::string> CommandExecutor::xread(ClientId client, const std::vector<std::string>& arguments) {
     if (arguments.size() < 4) {
         return wrong_number_of_arguments("xread");
@@ -650,6 +651,16 @@ std::optional<std::string> CommandExecutor::xread(ClientId client, const std::ve
         if (value && !std::holds_alternative<Stream>(*value)) {
             return wrong_type();
         }
+
+        // "$" means "only entries that are added after this command". We replace it now
+        // with the stream's newest ID, so that a later wait compares with this ID.
+        if (id_text == "$") {
+            StreamId newest = value ? std::get<Stream>(*value).last_id : StreamId{0, 0};
+            reads.push_back({key, newest});
+            keys.push_back(key);
+            continue;
+        }
+
         std::optional<StreamId> after = parse_stream_id(id_text);
         if (!after) {
             return resp::error("ERR Invalid stream ID specified as stream command argument");
