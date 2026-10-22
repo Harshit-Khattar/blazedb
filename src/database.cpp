@@ -25,6 +25,23 @@ Value* Database::find(const std::string& key) {
     return &entry->second.value;
 }
 
+std::vector<std::string> Database::keys() {
+    std::vector<std::string> names;
+    names.reserve(entries_.size());
+    Clock::time_point now = Clock::now();
+
+    for (auto entry = entries_.begin(); entry != entries_.end();) {
+        const std::optional<Clock::time_point>& expires_at = entry->second.expires_at;
+        if (expires_at && now >= *expires_at) {
+            entry = entries_.erase(entry);
+            continue;
+        }
+        names.push_back(entry->first);
+        ++entry;
+    }
+    return names;
+}
+
 Value& Database::find_or_insert(const std::string& key, Value initial) {
     if (Value* existing = find(key)) {
         return *existing;

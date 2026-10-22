@@ -18,6 +18,7 @@
 #include <utility>
 #include <variant>
 
+#include "glob.hpp"
 #include "resp.hpp"
 
 namespace blazedb {
@@ -200,6 +201,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     }
     if (name == "TYPE") {
         return type(arguments);
+    }
+    if (name == "KEYS") {
+        return keys(arguments);
     }
     if (name == "INCR") {
         return incr(arguments);
@@ -574,6 +578,24 @@ std::string CommandExecutor::type(const std::vector<std::string>& arguments) {
         return resp::simple_string("stream");
     }
     return resp::simple_string("string");
+}
+
+// KEYS pattern
+// Returns all the keys whose name matches the glob pattern, for example "*" or "user:*".
+// It looks at every key, so it is slow on a large database. Redis warns about this too.
+std::string CommandExecutor::keys(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 2) {
+        return wrong_number_of_arguments("keys");
+    }
+
+    const std::string& pattern = arguments[1];
+    std::vector<std::string> matches;
+    for (std::string& key : database_.keys()) {
+        if (glob_match(pattern, key)) {
+            matches.push_back(std::move(key));
+        }
+    }
+    return resp::array(matches);
 }
 
 // INCR key

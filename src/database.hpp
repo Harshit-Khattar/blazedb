@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include "stream.hpp"
 
@@ -35,6 +36,10 @@ public:
 
     // Returns the value of `key`. If the key does not exist, it first stores `initial` there.
     Value& find_or_insert(const std::string& key, Value initial);
+
+    // The names of all keys that have not expired, in no particular order.
+    // It also removes the expired keys that it finds.
+    std::vector<std::string> keys();
 
     // Removes `key` and its value. Nothing happens if the key does not exist.
     void erase(const std::string& key) { entries_.erase(key); }
