@@ -129,7 +129,17 @@ CommandExecutor::CommandExecutor(Database& database) : database_(database) {}
 std::optional<std::string> CommandExecutor::execute(ClientId client, const std::vector<std::string>& arguments) {
     // Command names are case-insensitive: PING, ping and PiNg are the same command.
     std::string name = to_upper(arguments.front());
+    return run_command(client, name, arguments);
+}
 
+std::optional<std::string> CommandExecutor::run_command(ClientId client, const std::string& name,
+                                                        const std::vector<std::string>& arguments) {
+    if (name == "MULTI") {
+        return multi(client, arguments);
+    }
+    if (name == "EXEC") {
+        return exec(client, arguments);
+    }
     if (name == "PING") {
         return ping(arguments);
     }
@@ -241,6 +251,7 @@ void CommandExecutor::forget_client(ClientId client) {
     list_waiters_.unblock(client);
     stream_waiters_.unblock(client);
     blocked_reads_.erase(client);
+    transactions_.erase(client);
 }
 
 void CommandExecutor::notify_list_push(const std::string& key) {
@@ -263,6 +274,37 @@ std::string CommandExecutor::pop_for_blocked_client(const std::string& key, List
         database_.erase(key);
     }
     return resp::array(reply);
+}
+
+// MULTI
+// Starts a transaction: the client's next commands are queued, and EXEC runs them.
+std::string CommandExecutor::multi(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() != 1) {
+        return wrong_number_of_arguments("multi");
+    }
+    if (transactions_.contains(client)) {
+        // The transaction stays open. Redis does the same.
+        return resp::error("ERR MULTI calls can not be nested");
+    }
+    transactions_[client];
+    return resp::simple_string("OK");
+}
+
+// EXEC
+// Runs all the commands of the client's transaction, and returns an array with their replies.
+std::string CommandExecutor::exec(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() != 1) {
+        // Redis ends the transaction for this error, also when there is no transaction.
+        transactions_.erase(client);
+        return resp::error("EXECABORT Transaction discarded because of: wrong number of arguments for 'exec' command");
+    }
+
+    auto transaction = transactions_.find(client);
+    if (transaction == transactions_.end()) {
+        return resp::error("ERR EXEC without MULTI");
+    }
+    transactions_.erase(transaction);
+    return resp::array_header(0);
 }
 
 // PING [message]

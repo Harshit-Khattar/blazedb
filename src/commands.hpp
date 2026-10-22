@@ -29,6 +29,13 @@ private:
         StreamId after;
     };
 
+    // Runs one command now. `name` is the command name in capital letters.
+    std::optional<std::string> run_command(ClientId client, const std::string& name,
+                                           const std::vector<std::string>& arguments);
+
+    std::string multi(ClientId client, const std::vector<std::string>& arguments);
+    std::string exec(ClientId client, const std::vector<std::string>& arguments);
+
     std::string ping(const std::vector<std::string>& arguments);
     std::string echo(const std::vector<std::string>& arguments);
     std::string set(const std::vector<std::string>& arguments);
@@ -66,6 +73,10 @@ private:
 
     // What each waiting XREAD client wants to read, so that we can make its reply later.
     std::unordered_map<ClientId, std::vector<StreamRead>> blocked_reads_;
+
+    // Clients that sent MULTI and not yet EXEC. The value is the queue of their commands.
+    // Each client has its own queue, so many transactions can be open at the same time.
+    std::unordered_map<ClientId, std::vector<std::vector<std::string>>> transactions_;
 
     // Keys that got new elements or entries while clients wait for them.
     std::vector<std::string> ready_lists_;
