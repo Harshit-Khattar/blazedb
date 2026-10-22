@@ -147,7 +147,7 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     // Inside a transaction, commands wait in the client's queue until EXEC. Only the
     // commands that control the transaction run at once.
     auto transaction = transactions_.find(client);
-    if (transaction != transactions_.end() && name != "EXEC" && name != "MULTI") {
+    if (transaction != transactions_.end() && name != "EXEC" && name != "MULTI" && name != "DISCARD") {
         Transaction& queue = transaction->second;
         if (queue.failed) {
             // Like Redis, later commands still reply QUEUED, but EXEC will not run them.
@@ -175,6 +175,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     }
     if (name == "EXEC") {
         return exec(client, arguments);
+    }
+    if (name == "DISCARD") {
+        return discard(client, arguments);
     }
     if (name == "PING") {
         return ping(arguments);
@@ -363,6 +366,24 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
         reply += *result;
     }
     return reply;
+}
+
+// DISCARD
+// Ends the client's transaction without running its queued commands.
+std::string CommandExecutor::discard(ClientId client, const std::vector<std::string>& arguments) {
+    auto transaction = transactions_.find(client);
+    if (arguments.size() != 1) {
+        // Inside a transaction, Redis also marks it as failed, so EXEC will run nothing.
+        if (transaction != transactions_.end()) {
+            transaction->second = Transaction{.failed = true};
+        }
+        return wrong_number_of_arguments("discard");
+    }
+    if (transaction == transactions_.end()) {
+        return resp::error("ERR DISCARD without MULTI");
+    }
+    transactions_.erase(transaction);
+    return resp::simple_string("OK");
 }
 
 // PING [message]

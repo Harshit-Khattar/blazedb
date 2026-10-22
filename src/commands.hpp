@@ -36,6 +36,7 @@ private:
 
     std::string multi(ClientId client, const std::vector<std::string>& arguments);
     std::string exec(ClientId client, const std::vector<std::string>& arguments);
+    std::string discard(ClientId client, const std::vector<std::string>& arguments);
 
     std::string ping(const std::vector<std::string>& arguments);
     std::string echo(const std::vector<std::string>& arguments);
