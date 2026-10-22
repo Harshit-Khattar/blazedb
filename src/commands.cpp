@@ -6,8 +6,10 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <string_view>
@@ -437,7 +439,8 @@ std::optional<std::string> CommandExecutor::blpop(ClientId client, const std::ve
 
 // XADD key id field value [field value ...]
 // Adds one entry to the stream at `key`, and makes the stream if it does not exist.
-// The ID can be explicit ("5-3"), or the server can choose the sequence number ("5-*").
+// The ID can be explicit ("5-3"), or the server can choose the sequence number ("5-*"),
+// or the full ID from the current time ("*").
 std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     // The key, the ID, and at least one field-value pair.
     if (arguments.size() < 5) {
@@ -463,9 +466,19 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
         return wrong_type();
     }
 
+    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+    if (stream->last_id == StreamId{kMax, kMax}) {
+        return resp::error("ERR The stream has exhausted the last possible ID, unable to add more items");
+    }
+
     // IDs only grow. This keeps the entries sorted, and readers can continue
     // from the last ID that they saw.
-    std::optional<StreamId> id = next_entry_id(stream->last_id, *requested);
+    // "*" uses the Unix time (system_clock), not steady_clock, because the ID is a real
+    // date and time that clients can read.
+    auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch());
+    std::optional<StreamId> id =
+        next_entry_id(stream->last_id, *requested, static_cast<std::uint64_t>(now.count()));
     if (!id) {
         return resp::error("ERR The ID specified in XADD is equal or smaller than the target stream top item");
     }

@@ -51,6 +51,10 @@ std::optional<StreamId> parse_stream_id(std::string_view text) {
 }
 
 std::optional<RequestedId> parse_requested_id(std::string_view text) {
+    if (text == "*") {
+        return RequestedId{std::nullopt, std::nullopt};
+    }
+
     std::size_t dash = text.find('-');
 
     std::optional<std::uint64_t> milliseconds = parse_unsigned(text.substr(0, dash));
@@ -72,7 +76,25 @@ std::optional<RequestedId> parse_requested_id(std::string_view text) {
     return RequestedId{*milliseconds, *sequence};
 }
 
-std::optional<StreamId> next_entry_id(const StreamId& last_id, const RequestedId& requested) {
+std::optional<StreamId> next_entry_id(const StreamId& last_id, const RequestedId& requested,
+                                      std::uint64_t now_milliseconds) {
+    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+
+    if (!requested.milliseconds) {
+        // "*": the current time, with sequence 0. If the newest entry is from the same
+        // millisecond or later (for example, the clock went back), we continue after it.
+        if (now_milliseconds > last_id.milliseconds) {
+            return StreamId{now_milliseconds, 0};
+        }
+        if (last_id.sequence < kMax) {
+            return StreamId{last_id.milliseconds, last_id.sequence + 1};
+        }
+        if (last_id.milliseconds < kMax) {
+            return StreamId{last_id.milliseconds + 1, 0};
+        }
+        return std::nullopt;
+    }
+
     StreamId id{*requested.milliseconds, 0};
 
     if (requested.sequence) {
@@ -80,7 +102,7 @@ std::optional<StreamId> next_entry_id(const StreamId& last_id, const RequestedId
     } else if (id.milliseconds == last_id.milliseconds) {
         // The newest entry has the same milliseconds, so we take the next sequence number.
         // This also makes "0-*" on an empty stream give 0-1, because 0-0 is not valid.
-        if (last_id.sequence == std::numeric_limits<std::uint64_t>::max()) {
+        if (last_id.sequence == kMax) {
             return std::nullopt;
         }
         id.sequence = last_id.sequence + 1;
