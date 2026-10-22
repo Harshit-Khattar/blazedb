@@ -313,6 +313,7 @@ void CommandExecutor::notify_stream_add(const std::string& key) {
 std::string CommandExecutor::pop_for_blocked_client(const std::string& key, List& list) {
     std::string element = std::move(list.front());
     list.pop_front();
+    touch(key);
     std::vector<std::string> reply{key, std::move(element)};
     if (list.empty()) {
         database_.erase(key);
@@ -413,6 +414,16 @@ std::string CommandExecutor::watch(ClientId client, const std::vector<std::strin
     return resp::simple_string("OK");
 }
 
+void CommandExecutor::touch(const std::string& key) {
+    auto clients = watchers_.find(key);
+    if (clients == watchers_.end()) {
+        return;
+    }
+    for (ClientId client : clients->second) {
+        watches_[client].modified = true;
+    }
+}
+
 void CommandExecutor::unwatch_all(ClientId client) {
     auto state = watches_.find(client);
     if (state == watches_.end()) {
@@ -478,6 +489,7 @@ std::string CommandExecutor::set(const std::vector<std::string>& arguments) {
     }
 
     database_.set(arguments[1], arguments[2], expires_at);
+    touch(arguments[1]);
     return resp::simple_string("OK");
 }
 
@@ -528,6 +540,7 @@ std::string CommandExecutor::incr(const std::vector<std::string>& arguments) {
     Value* value = database_.find(arguments[1]);
     if (!value) {
         database_.set(arguments[1], std::string("1"));
+        touch(arguments[1]);
         return resp::integer(1);
     }
     auto* text = std::get_if<std::string>(value);
@@ -546,6 +559,7 @@ std::string CommandExecutor::incr(const std::vector<std::string>& arguments) {
     // We change the string in place, so the key keeps its expiry time, as in Redis.
     long long result = *number + 1;
     *text = std::to_string(result);
+    touch(arguments[1]);
     return resp::integer(result);
 }
 
@@ -564,6 +578,7 @@ std::string CommandExecutor::rpush(const std::vector<std::string>& arguments) {
     list->insert(list->end(), arguments.begin() + 2, arguments.end());
     auto length = static_cast<long long>(list->size());
     notify_list_push(arguments[1]);
+    touch(arguments[1]);
     return resp::integer(length);
 }
 
@@ -618,6 +633,7 @@ std::string CommandExecutor::lpush(const std::vector<std::string>& arguments) {
     }
     auto length = static_cast<long long>(list->size());
     notify_list_push(arguments[1]);
+    touch(arguments[1]);
     return resp::integer(length);
 }
 
@@ -668,6 +684,9 @@ std::string CommandExecutor::lpop(const std::vector<std::string>& arguments) {
     auto take = static_cast<std::size_t>(std::min(count, static_cast<long long>(list->size())));
     List popped(std::make_move_iterator(list->begin()), std::make_move_iterator(list->begin() + take));
     list->erase(list->begin(), list->begin() + take);
+    if (take > 0) {
+        touch(arguments[1]);
+    }
 
     // Redis never keeps an empty list: the key disappears with its last element.
     if (list->empty()) {
@@ -771,6 +790,7 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     stream->entries.push_back(StreamEntry{*id, std::move(fields)});
     stream->last_id = *id;
     notify_stream_add(arguments[1]);
+    touch(arguments[1]);
 
     return resp::bulk_string(id->to_string());
 }

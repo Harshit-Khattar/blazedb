@@ -43,6 +43,10 @@ private:
     // Removes all the keys that `client` watches.
     void unwatch_all(ClientId client);
 
+    // Call after a command changed `key`. Every client that watches the key is marked,
+    // so that its next EXEC fails. Redis calls this signalModifiedKey().
+    void touch(const std::string& key);
+
     std::string ping(const std::vector<std::string>& arguments);
     std::string echo(const std::vector<std::string>& arguments);
     std::string set(const std::vector<std::string>& arguments);
