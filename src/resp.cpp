@@ -154,6 +154,10 @@ std::string integer(long long value) {
     return ":" + std::to_string(value) + "\r\n";
 }
 
+std::string array_header(std::size_t count) {
+    return "*" + std::to_string(count) + "\r\n";
+}
+
 std::string null_array() {
     return "*-1\r\n";
 }

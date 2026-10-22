@@ -1,5 +1,6 @@
 #include "stream.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <system_error>
@@ -113,6 +114,16 @@ std::optional<StreamId> next_entry_id(const StreamId& last_id, const RequestedId
         return std::nullopt;
     }
     return id;
+}
+
+std::span<const StreamEntry> Stream::range(const StreamId& first, const StreamId& last) const {
+    if (last < first) {
+        return {};
+    }
+    // lower_bound: the first entry with id >= first. upper_bound: the first entry with id > last.
+    auto begin = std::ranges::lower_bound(entries, first, {}, &StreamEntry::id);
+    auto end = std::ranges::upper_bound(begin, entries.end(), last, {}, &StreamEntry::id);
+    return {begin, end};
 }
 
 }  // namespace blazedb

@@ -3,6 +3,7 @@
 #include <compare>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -60,6 +61,10 @@ struct Stream {
 
     // The ID of the newest entry that was ever added.
     StreamId last_id;
+
+    // The entries with an ID from `first` to `last`, both included.
+    // Binary search on the sorted vector: O(log n) to find the start and the end.
+    std::span<const StreamEntry> range(const StreamId& first, const StreamId& last) const;
 };
 
 }  // namespace blazedb

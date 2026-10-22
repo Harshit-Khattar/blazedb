@@ -55,10 +55,14 @@ std::string null_bulk_string();                    // $-1\r\n  (the "nil" reply)
 std::string integer(long long value);              // :5\r\n
 std::string null_array();                          // *-1\r\n  (a "nil" where an array is expected)
 
+// The start of an array with `count` items: *<count>\r\n. The items follow it. We use
+// it for nested arrays, where each item is itself an array.
+std::string array_header(std::size_t count);
+
 // An array of bulk strings, for example ["a", "b"] is *2\r\n$1\r\na\r\n$1\r\nb\r\n.
 template <typename Strings>
 std::string array(const Strings& items) {
-    std::string reply = "*" + std::to_string(items.size()) + "\r\n";
+    std::string reply = array_header(items.size());
     for (const auto& item : items) {
         reply += bulk_string(item);
     }
