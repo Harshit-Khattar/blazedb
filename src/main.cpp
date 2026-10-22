@@ -6,6 +6,7 @@
 #include "commands.hpp"
 #include "config.hpp"
 #include "database.hpp"
+#include "rdb.hpp"
 #include "server.hpp"
 
 namespace {
@@ -23,6 +24,7 @@ int main(int argc, char** argv) {
         blazedb::Config config = blazedb::Config::from_arguments(argc, argv);
 
         blazedb::Database database;
+        blazedb::rdb::load_file(config.rdb_path(), database);
         blazedb::CommandExecutor commands(database, config);
 
         blazedb::Server server(kDefaultPort, commands);
