@@ -143,4 +143,9 @@ std::span<const StreamEntry> Stream::range(const StreamId& first, const StreamId
     return {begin, end};
 }
 
+std::span<const StreamEntry> Stream::entries_after(const StreamId& id) const {
+    auto begin = std::ranges::upper_bound(entries, id, {}, &StreamEntry::id);
+    return {begin, entries.end()};
+}
+
 }  // namespace blazedb

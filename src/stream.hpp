@@ -73,6 +73,9 @@ struct Stream {
     // The entries with an ID from `first` to `last`, both included.
     // Binary search on the sorted vector: O(log n) to find the start and the end.
     std::span<const StreamEntry> range(const StreamId& first, const StreamId& last) const;
+
+    // The entries with an ID greater than `id` (not included). XREAD uses it.
+    std::span<const StreamEntry> entries_after(const StreamId& id) const;
 };
 
 }  // namespace blazedb
