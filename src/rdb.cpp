@@ -1,17 +1,22 @@
 #include "rdb.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace blazedb::rdb {
 
 namespace {
 
 // The first byte of each item in the file says what follows.
+constexpr std::uint8_t kOpExpireSeconds = 0xFD;       // The next key expires at this Unix time (s).
+constexpr std::uint8_t kOpExpireMilliseconds = 0xFC;  // The next key expires at this Unix time (ms).
 constexpr std::uint8_t kOpAuxiliary = 0xFA;   // A metadata field: name and value.
 constexpr std::uint8_t kOpResizeDb = 0xFB;    // Hash table sizes (a hint, we do not need it).
 constexpr std::uint8_t kOpSelectDb = 0xFE;    // The keys that follow are in this database.
@@ -139,6 +144,15 @@ void read_header(Reader& reader) {
     }
 }
 
+// The file stores Unix times, but the database uses steady_clock, which does not
+// jump when the system clock changes. We convert with the distance from "now".
+Database::Clock::time_point to_steady_time(std::uint64_t unix_milliseconds) {
+    auto unix_now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch());
+    auto remaining = std::chrono::milliseconds(static_cast<std::int64_t>(unix_milliseconds)) - unix_now;
+    return Database::Clock::now() + remaining;
+}
+
 }  // namespace
 
 void load(std::string_view data, Database& database) {
@@ -149,9 +163,18 @@ void load(std::string_view data, Database& database) {
     // (we must read them to find the next item) but not stored.
     std::uint64_t current_database = 0;
 
+    // An expiry item comes just before the key that it belongs to.
+    std::optional<std::uint64_t> expires_at_unix_ms;
+
     while (true) {
         std::uint8_t op = reader.read_byte();
         switch (op) {
+            case kOpExpireMilliseconds:
+                expires_at_unix_ms = reader.read_little_endian(8);
+                break;
+            case kOpExpireSeconds:
+                expires_at_unix_ms = reader.read_little_endian(4) * 1000;
+                break;
             case kOpAuxiliary:
                 reader.read_string();  // The name, for example "redis-ver".
                 reader.read_string();  // The value, for example "8.10.2".
@@ -168,8 +191,18 @@ void load(std::string_view data, Database& database) {
             case kTypeString: {
                 std::string key = reader.read_string();
                 std::string value = reader.read_string();
-                if (current_database == 0) {
+                std::optional<std::uint64_t> expiry = std::exchange(expires_at_unix_ms, std::nullopt);
+                if (current_database != 0) {
+                    break;
+                }
+                if (!expiry) {
                     database.set(std::move(key), std::move(value));
+                    break;
+                }
+                // Like Redis, a key that expired while the server was off is not loaded.
+                Database::Clock::time_point expires_at = to_steady_time(*expiry);
+                if (expires_at > Database::Clock::now()) {
+                    database.set(std::move(key), std::move(value), expires_at);
                 }
                 break;
             }
