@@ -28,6 +28,20 @@ struct StreamId {
 // Returns nullopt if the text is not an ID.
 std::optional<StreamId> parse_stream_id(std::string_view text);
 
+// The ID that a client gives to XADD. A part is nullopt when the server must choose it:
+//   "5-3" -> {5, 3}      "5" -> {5, 0}      "5-*" -> {5, nullopt}
+struct RequestedId {
+    std::optional<std::uint64_t> milliseconds;
+    std::optional<std::uint64_t> sequence;
+};
+
+// Parses an XADD ID. Returns nullopt if the text is not a valid ID.
+std::optional<RequestedId> parse_requested_id(std::string_view text);
+
+// Chooses the ID of a new entry, after the stream's newest ID `last_id`.
+// Returns nullopt if that ID would not be greater than `last_id`.
+std::optional<StreamId> next_entry_id(const StreamId& last_id, const RequestedId& requested);
+
 // The field-value pairs of one entry, in the order the client gave them.
 using StreamFields = std::vector<std::pair<std::string, std::string>>;
 

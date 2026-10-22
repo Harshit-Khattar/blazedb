@@ -1,6 +1,7 @@
 #include "stream.hpp"
 
 #include <charconv>
+#include <limits>
 #include <system_error>
 
 namespace blazedb {
@@ -47,6 +48,49 @@ std::optional<StreamId> parse_stream_id(std::string_view text) {
         return std::nullopt;
     }
     return StreamId{*milliseconds, *sequence};
+}
+
+std::optional<RequestedId> parse_requested_id(std::string_view text) {
+    std::size_t dash = text.find('-');
+
+    std::optional<std::uint64_t> milliseconds = parse_unsigned(text.substr(0, dash));
+    if (!milliseconds) {
+        return std::nullopt;
+    }
+    // "5" alone means 5-0. "5-*" means that the server chooses the sequence number.
+    if (dash == std::string_view::npos) {
+        return RequestedId{*milliseconds, 0};
+    }
+    if (text.substr(dash + 1) == "*") {
+        return RequestedId{*milliseconds, std::nullopt};
+    }
+
+    std::optional<std::uint64_t> sequence = parse_unsigned(text.substr(dash + 1));
+    if (!sequence) {
+        return std::nullopt;
+    }
+    return RequestedId{*milliseconds, *sequence};
+}
+
+std::optional<StreamId> next_entry_id(const StreamId& last_id, const RequestedId& requested) {
+    StreamId id{*requested.milliseconds, 0};
+
+    if (requested.sequence) {
+        id.sequence = *requested.sequence;
+    } else if (id.milliseconds == last_id.milliseconds) {
+        // The newest entry has the same milliseconds, so we take the next sequence number.
+        // This also makes "0-*" on an empty stream give 0-1, because 0-0 is not valid.
+        if (last_id.sequence == std::numeric_limits<std::uint64_t>::max()) {
+            return std::nullopt;
+        }
+        id.sequence = last_id.sequence + 1;
+    }
+    // Otherwise the milliseconds are new for this stream, and the sequence starts at 0.
+
+    if (id <= last_id) {
+        return std::nullopt;
+    }
+    return id;
 }
 
 }  // namespace blazedb

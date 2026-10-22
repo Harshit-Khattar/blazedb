@@ -437,6 +437,7 @@ std::optional<std::string> CommandExecutor::blpop(ClientId client, const std::ve
 
 // XADD key id field value [field value ...]
 // Adds one entry to the stream at `key`, and makes the stream if it does not exist.
+// The ID can be explicit ("5-3"), or the server can choose the sequence number ("5-*").
 std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     // The key, the ID, and at least one field-value pair.
     if (arguments.size() < 5) {
@@ -444,16 +445,16 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     }
 
     // Redis checks the ID before it checks that the fields come in pairs.
-    std::optional<StreamId> id = parse_stream_id(arguments[2]);
-    if (!id) {
+    std::optional<RequestedId> requested = parse_requested_id(arguments[2]);
+    if (!requested) {
         return resp::error("ERR Invalid stream ID specified as stream command argument");
     }
     if ((arguments.size() - 3) % 2 != 0) {
         return wrong_number_of_arguments("xadd");
     }
-    // 0-0 is never valid. We check it before we look at the key, so that a failed
-    // XADD does not make an empty stream.
-    if (*id == StreamId{0, 0}) {
+    // An explicit 0-0 is never valid. We check it before we look at the key, so that
+    // a failed XADD does not make an empty stream.
+    if (requested->milliseconds == 0 && requested->sequence == 0) {
         return resp::error("ERR The ID specified in XADD must be greater than 0-0");
     }
 
@@ -464,7 +465,8 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
 
     // IDs only grow. This keeps the entries sorted, and readers can continue
     // from the last ID that they saw.
-    if (*id <= stream->last_id) {
+    std::optional<StreamId> id = next_entry_id(stream->last_id, *requested);
+    if (!id) {
         return resp::error("ERR The ID specified in XADD is equal or smaller than the target stream top item");
     }
 
