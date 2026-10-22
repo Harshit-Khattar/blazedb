@@ -22,6 +22,12 @@ public:
     void forget_client(ClientId client) override;
 
 private:
+    // One stream in an XREAD command: read the entries of `key` with an ID after `after`.
+    struct StreamRead {
+        std::string key;
+        StreamId after;
+    };
+
     std::string ping(const std::vector<std::string>& arguments);
     std::string echo(const std::vector<std::string>& arguments);
     std::string set(const std::vector<std::string>& arguments);
@@ -35,6 +41,10 @@ private:
     std::optional<std::string> blpop(ClientId client, const std::vector<std::string>& arguments);
     std::string xadd(const std::vector<std::string>& arguments);
     std::string xrange(const std::vector<std::string>& arguments);
+    std::string xread(const std::vector<std::string>& arguments);
+
+    // The XREAD reply for `reads`, or nullopt if no stream has new entries.
+    std::optional<std::string> read_streams(const std::vector<StreamRead>& reads);
 
     // Call after an element was added to the list at `key`, so that a waiting client can take it.
     void notify_list_push(const std::string& key);

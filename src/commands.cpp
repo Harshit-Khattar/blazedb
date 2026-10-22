@@ -145,6 +145,9 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     if (name == "XRANGE") {
         return xrange(arguments);
     }
+    if (name == "XREAD") {
+        return xread(arguments);
+    }
     return resp::error("ERR unknown command '" + arguments.front() + "'");
 }
 
@@ -541,6 +544,81 @@ std::string CommandExecutor::xrange(const std::vector<std::string>& arguments) {
     }
 
     return encode_stream_entries(stream->range(*start, *end));
+}
+
+// XREAD STREAMS key [key ...] id [id ...]
+// For each stream, returns the entries with an ID greater than the given ID.
+// The keys come first, and then one ID for each key, in the same order.
+std::string CommandExecutor::xread(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 4) {
+        return wrong_number_of_arguments("xread");
+    }
+
+    // Find the STREAMS keyword. Everything after it is the keys and the IDs.
+    std::size_t first_key = 0;
+    for (std::size_t i = 1; i < arguments.size(); ++i) {
+        if (to_upper(arguments[i]) == "STREAMS") {
+            first_key = i + 1;
+            break;
+        }
+        return resp::error("ERR syntax error");
+    }
+    if (first_key == 0) {
+        return resp::error("ERR syntax error");
+    }
+    if ((arguments.size() - first_key) % 2 != 0) {
+        // The same text as Redis 8, which also accepts "+" as an ID. We do not support "+" yet.
+        return resp::error(
+            "ERR Unbalanced 'xread' list of streams: for each stream key an ID, '+', or '$' must be specified.");
+    }
+    std::size_t stream_count = (arguments.size() - first_key) / 2;
+
+    std::vector<StreamRead> reads;
+    for (std::size_t i = 0; i < stream_count; ++i) {
+        const std::string& key = arguments[first_key + i];
+        const std::string& id_text = arguments[first_key + stream_count + i];
+
+        Value* value = database_.find(key);
+        if (value && !std::holds_alternative<Stream>(*value)) {
+            return wrong_type();
+        }
+        std::optional<StreamId> after = parse_stream_id(id_text);
+        if (!after) {
+            return resp::error("ERR Invalid stream ID specified as stream command argument");
+        }
+        reads.push_back({key, *after});
+    }
+
+    // No new entries in any stream: the reply is a null array.
+    return read_streams(reads).value_or(resp::null_array());
+}
+
+std::optional<std::string> CommandExecutor::read_streams(const std::vector<StreamRead>& reads) {
+    // The reply has one item for each stream with new entries: [key, [entry, entry, ...]].
+    // Streams with no new entries are not in the reply.
+    std::string streams;
+    std::size_t streams_with_entries = 0;
+
+    for (const StreamRead& read : reads) {
+        Value* value = database_.find(read.key);
+        const Stream* stream = value ? std::get_if<Stream>(value) : nullptr;
+        if (!stream) {
+            continue;
+        }
+        std::span<const StreamEntry> entries = stream->entries_after(read.after);
+        if (entries.empty()) {
+            continue;
+        }
+        streams += resp::array_header(2);
+        streams += resp::bulk_string(read.key);
+        streams += encode_stream_entries(entries);
+        ++streams_with_entries;
+    }
+
+    if (streams_with_entries == 0) {
+        return std::nullopt;
+    }
+    return resp::array_header(streams_with_entries) + streams;
 }
 
 }  // namespace blazedb
