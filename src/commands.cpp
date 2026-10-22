@@ -392,7 +392,7 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
 }
 
 // DISCARD
-// Ends the client's transaction without running its queued commands.
+// Ends the client's transaction without running its queued commands, and ends its watches.
 std::string CommandExecutor::discard(ClientId client, const std::vector<std::string>& arguments) {
     auto transaction = transactions_.find(client);
     if (arguments.size() != 1) {
@@ -406,6 +406,8 @@ std::string CommandExecutor::discard(ClientId client, const std::vector<std::str
         return resp::error("ERR DISCARD without MULTI");
     }
     transactions_.erase(transaction);
+    // Like EXEC, DISCARD ends the watches, so they cannot affect a later transaction.
+    unwatch_all(client);
     return resp::simple_string("OK");
 }
 
