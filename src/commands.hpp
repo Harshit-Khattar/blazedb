@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "blocked_clients.hpp"
@@ -37,6 +38,10 @@ private:
     std::string multi(ClientId client, const std::vector<std::string>& arguments);
     std::string exec(ClientId client, const std::vector<std::string>& arguments);
     std::string discard(ClientId client, const std::vector<std::string>& arguments);
+    std::string watch(ClientId client, const std::vector<std::string>& arguments);
+
+    // Removes all the keys that `client` watches.
+    void unwatch_all(ClientId client);
 
     std::string ping(const std::vector<std::string>& arguments);
     std::string echo(const std::vector<std::string>& arguments);
@@ -89,6 +94,20 @@ private:
     // Clients that sent MULTI and not yet EXEC. Each client has its own queue, so many
     // transactions can be open at the same time.
     std::unordered_map<ClientId, Transaction> transactions_;
+
+    // The keys that one client watches (WATCH), for optimistic locking.
+    struct WatchState {
+        // Each watched key, and whether it existed when the client watched it.
+        std::unordered_map<std::string, bool> existed;
+        // True after a command changed one of the keys. Then EXEC runs nothing.
+        bool modified = false;
+    };
+
+    std::unordered_map<ClientId, WatchState> watches_;
+
+    // The other direction: for each watched key, the clients that watch it. A write to
+    // a key must find its watchers quickly, without a search through all clients.
+    std::unordered_map<std::string, std::unordered_set<ClientId>> watchers_;
 
     // Keys that got new elements or entries while clients wait for them.
     std::vector<std::string> ready_lists_;

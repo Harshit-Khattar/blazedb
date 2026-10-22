@@ -147,7 +147,8 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
     // Inside a transaction, commands wait in the client's queue until EXEC. Only the
     // commands that control the transaction run at once.
     auto transaction = transactions_.find(client);
-    if (transaction != transactions_.end() && name != "EXEC" && name != "MULTI" && name != "DISCARD") {
+    bool controls_transaction = name == "EXEC" || name == "MULTI" || name == "DISCARD" || name == "WATCH";
+    if (transaction != transactions_.end() && !controls_transaction) {
         Transaction& queue = transaction->second;
         if (queue.failed) {
             // Like Redis, later commands still reply QUEUED, but EXEC will not run them.
@@ -178,6 +179,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     }
     if (name == "DISCARD") {
         return discard(client, arguments);
+    }
+    if (name == "WATCH") {
+        return watch(client, arguments);
     }
     if (name == "PING") {
         return ping(arguments);
@@ -291,6 +295,7 @@ void CommandExecutor::forget_client(ClientId client) {
     stream_waiters_.unblock(client);
     blocked_reads_.erase(client);
     transactions_.erase(client);
+    unwatch_all(client);
 }
 
 void CommandExecutor::notify_list_push(const std::string& key) {
@@ -384,6 +389,43 @@ std::string CommandExecutor::discard(ClientId client, const std::vector<std::str
     }
     transactions_.erase(transaction);
     return resp::simple_string("OK");
+}
+
+// WATCH key [key ...]
+// Optimistic locking: if another command changes one of these keys before this client's
+// next EXEC, that EXEC runs nothing and replies nil.
+std::string CommandExecutor::watch(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() < 2) {
+        return wrong_number_of_arguments("watch");
+    }
+    if (transactions_.contains(client)) {
+        // WATCH must come before MULTI. The transaction stays open, as in Redis.
+        return resp::error("ERR WATCH inside MULTI is not allowed");
+    }
+
+    WatchState& state = watches_[client];
+    for (auto key = arguments.begin() + 1; key != arguments.end(); ++key) {
+        // Watching the same key again changes nothing.
+        if (state.existed.try_emplace(*key, database_.find(*key) != nullptr).second) {
+            watchers_[*key].insert(client);
+        }
+    }
+    return resp::simple_string("OK");
+}
+
+void CommandExecutor::unwatch_all(ClientId client) {
+    auto state = watches_.find(client);
+    if (state == watches_.end()) {
+        return;
+    }
+    for (const auto& [key, existed] : state->second.existed) {
+        auto clients = watchers_.find(key);
+        clients->second.erase(client);
+        if (clients->second.empty()) {
+            watchers_.erase(clients);
+        }
+    }
+    watches_.erase(state);
 }
 
 // PING [message]
