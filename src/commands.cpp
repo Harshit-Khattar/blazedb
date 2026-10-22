@@ -451,10 +451,21 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     if ((arguments.size() - 3) % 2 != 0) {
         return wrong_number_of_arguments("xadd");
     }
+    // 0-0 is never valid. We check it before we look at the key, so that a failed
+    // XADD does not make an empty stream.
+    if (*id == StreamId{0, 0}) {
+        return resp::error("ERR The ID specified in XADD must be greater than 0-0");
+    }
 
     auto* stream = std::get_if<Stream>(&database_.find_or_insert(arguments[1], Stream{}));
     if (!stream) {
         return wrong_type();
+    }
+
+    // IDs only grow. This keeps the entries sorted, and readers can continue
+    // from the last ID that they saw.
+    if (*id <= stream->last_id) {
+        return resp::error("ERR The ID specified in XADD is equal or smaller than the target stream top item");
     }
 
     StreamFields fields;
