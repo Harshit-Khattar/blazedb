@@ -22,6 +22,7 @@ real Redis 8 server instead of the course's test runner.
 | Sorted sets | `ZADD`, `ZRANK`, `ZRANGE`, `ZCARD`, `ZSCORE`, `ZREM` (skip list with spans) |
 | Geospatial | `GEOADD`, `GEOPOS`, `GEODIST`, `GEOSEARCH` (52-bit geohash on a sorted set) |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, optimistic locking with `WATCH` / `UNWATCH` |
+| Authentication | `AUTH`, `ACL WHOAMI`, `ACL GETUSER`, `ACL SETUSER` (passwords stored as SHA-256 hashes) |
 | Persistence | RDB load, `SAVE`, `BGSAVE` (fork + copy-on-write), AOF with replay and `appendfsync` |
 | Replication | Replica handshake, full sync with an RDB snapshot, write propagation, `WAIT`, `REPLCONF ACK` |
 
@@ -81,6 +82,9 @@ becomes `LPOP`. Replaying the log or applying it on a replica gives the same dat
 - **RDB files** use the real Redis format: listpacks, LZF compression, the quicklist
   and stream encodings of Redis 8, and a CRC-64 checksum. The file is written to a
   temporary file (`O_EXCL | O_NOFOLLOW`, mode 0600), synced, and renamed over the old one.
+- **Passwords** are kept only as SHA-256 hashes and compared in constant time, so the
+  time that `AUTH` takes does not show how much of a hash matched. A wrong user and a
+  wrong password give the same error.
 - **Limits against bad clients**: a maximum line and bulk length, a 1 GB limit on unread
   input, backpressure when a client does not read its replies, a limit on the number of
   clients, and a 256 MB output limit for replicas.
@@ -176,12 +180,16 @@ src/
   listpack.*               Listpack encoder and decoder
   aof.*                    AOF manifest, writer and replay
   replication.*            Handshake, full sync, ACK and WAIT
+  access_control.*, acl_commands.cpp, sha256.*
+                           Users, passwords, AUTH and ACL
   files.*                  Safe atomic file writes, whole-file reads
   config.*, glob.*         Options; glob patterns for KEYS
 ```
 
 ## Not supported
 
-Hashes, sets, Pub/Sub, ACL/AUTH, Lua scripts, clustering, consumer groups for streams,
+Hashes, sets, Pub/Sub, ACL users other than `default` and command or key permissions,
+Lua scripts, clustering, consumer groups for streams,
 partial resync (a replica always does a full sync), and automatic saves ("save after N
-changes").
+changes"). Passwords set with `ACL SETUSER` are not saved, and a replica cannot log in
+to a master that has a password.
