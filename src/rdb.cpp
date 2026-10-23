@@ -1,7 +1,6 @@
 #include "rdb.hpp"
 
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -172,15 +171,6 @@ void read_header(Reader& reader) {
     }
 }
 
-// The file stores Unix times, but the database uses steady_clock, which does not
-// jump when the system clock changes. We convert with the distance from "now".
-Database::Clock::time_point to_steady_time(std::uint64_t unix_milliseconds) {
-    auto unix_now = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch());
-    auto remaining = std::chrono::milliseconds(static_cast<std::int64_t>(unix_milliseconds)) - unix_now;
-    return Database::Clock::now() + remaining;
-}
-
 }  // namespace
 
 void load(std::string_view data, Database& database) {
@@ -236,7 +226,8 @@ void load(std::string_view data, Database& database) {
                     break;
                 }
                 // Like Redis, a key that expired while the server was off is not loaded.
-                Database::Clock::time_point expires_at = to_steady_time(*expiry);
+                Database::Clock::time_point expires_at =
+                    Database::from_unix_milliseconds(static_cast<long long>(*expiry));
                 if (expires_at > Database::Clock::now()) {
                     database.set(std::move(key), std::move(value), expires_at);
                 }

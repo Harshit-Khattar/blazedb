@@ -26,6 +26,12 @@ public:
     // times stay correct.
     using Clock = std::chrono::steady_clock;
 
+    // Files and commands give expiry times as Unix time (milliseconds since 1970), but
+    // the database uses Clock. These convert between them with the distance from "now".
+    static Clock::time_point from_unix_milliseconds(long long unix_milliseconds);
+    static long long to_unix_milliseconds(Clock::time_point time);
+    static long long unix_milliseconds_now();
+
     // Stores `value` under `key`, and replaces any old value, type and expiry time.
     // With `expires_at`, the key disappears at that time.
     void set(std::string key, Value value, std::optional<Clock::time_point> expires_at = std::nullopt);

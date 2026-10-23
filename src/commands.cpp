@@ -512,19 +512,21 @@ std::string CommandExecutor::echo(const std::vector<std::string>& arguments) {
     return resp::bulk_string(arguments[1]);
 }
 
-// SET key value [EX seconds | PX milliseconds]
+// SET key value [EX seconds | PX milliseconds | EXAT unix-seconds | PXAT unix-milliseconds]
+// EX and PX give the lifetime of the key. EXAT and PXAT give the Unix time when it expires.
 std::string CommandExecutor::set(const std::vector<std::string>& arguments) {
     if (arguments.size() < 3) {
         return wrong_number_of_arguments("set");
     }
 
-    std::optional<Database::Clock::time_point> expires_at;
+    // The expiry as a Unix time in milliseconds, for all four options.
+    std::optional<long long> expires_at_unix_ms;
 
     for (std::size_t i = 3; i < arguments.size(); ++i) {
         std::string option = to_upper(arguments[i]);
-        bool is_expiry_option = option == "EX" || option == "PX";
+        bool is_expiry_option = option == "EX" || option == "PX" || option == "EXAT" || option == "PXAT";
         bool has_value = i + 1 < arguments.size();
-        if (!is_expiry_option || !has_value || expires_at) {
+        if (!is_expiry_option || !has_value || expires_at_unix_ms) {
             return resp::error("ERR syntax error");
         }
 
@@ -533,15 +535,22 @@ std::string CommandExecutor::set(const std::vector<std::string>& arguments) {
             return not_an_integer();
         }
 
-        long long limit = option == "EX" ? kMaxExpireMilliseconds / 1000 : kMaxExpireMilliseconds;
-        if (*amount <= 0 || *amount > limit) {
+        bool in_seconds = option == "EX" || option == "EXAT";
+        bool is_lifetime = option == "EX" || option == "PX";
+        long long limit = is_lifetime ? kMaxExpireMilliseconds : std::numeric_limits<long long>::max();
+        if (*amount <= 0 || (in_seconds && *amount > limit / 1000) || *amount > limit) {
             return resp::error("ERR invalid expire time in 'set' command");
         }
 
-        long long milliseconds = option == "EX" ? *amount * 1000 : *amount;
-        expires_at = Database::Clock::now() + std::chrono::milliseconds(milliseconds);
+        long long milliseconds = in_seconds ? *amount * 1000 : *amount;
+        expires_at_unix_ms = is_lifetime ? Database::unix_milliseconds_now() + milliseconds : milliseconds;
     }
 
+    std::optional<Database::Clock::time_point> expires_at;
+    if (expires_at_unix_ms) {
+        // A time in the past is valid. The key is then already expired, as in Redis.
+        expires_at = Database::from_unix_milliseconds(*expires_at_unix_ms);
+    }
     database_.set(arguments[1], arguments[2], expires_at);
     touch(arguments[1]);
     return resp::simple_string("OK");
