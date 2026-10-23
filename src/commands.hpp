@@ -12,6 +12,7 @@
 #include "command_handler.hpp"
 #include "config.hpp"
 #include "database.hpp"
+#include "replication.hpp"
 
 namespace blazedb {
 
@@ -73,6 +74,7 @@ private:
     std::string type(const std::vector<std::string>& arguments);
     std::string keys(const std::vector<std::string>& arguments);
     std::string config(const std::vector<std::string>& arguments);
+    std::string info(const std::vector<std::string>& arguments);
     std::string incr(const std::vector<std::string>& arguments);
     std::string rpush(const std::vector<std::string>& arguments);
     std::string lrange(const std::vector<std::string>& arguments);
@@ -98,6 +100,7 @@ private:
 
     Database& database_;
     const Config& config_;
+    ReplicationState replication_;
 
     // The two kinds of waiting are separate. BLPOP gives each element to ONE client.
     // XREAD does not remove entries, so a new entry wakes ALL the readers of the stream.

@@ -12,6 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_executable(blazedb
     src/aof.cpp
     src/blocked_clients.cpp
+    src/command_helpers.cpp
     src/commands.cpp
     src/config.cpp
     src/connection.cpp
@@ -19,6 +20,7 @@ add_executable(blazedb
     src/glob.cpp
     src/main.cpp
     src/rdb.cpp
+    src/replication.cpp
     src/resp.cpp
     src/server.cpp
     src/stream.cpp

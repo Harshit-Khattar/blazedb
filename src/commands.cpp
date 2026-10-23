@@ -18,6 +18,7 @@
 #include <utility>
 #include <variant>
 
+#include "command_helpers.hpp"
 #include "glob.hpp"
 #include "resp.hpp"
 
@@ -43,42 +44,6 @@ std::size_t queued_size(const std::vector<std::string>& command) {
 // We refuse expiry times that could overflow it.
 constexpr long long kMaxExpireMilliseconds =
     std::chrono::duration_cast<std::chrono::milliseconds>(Database::Clock::duration::max()).count() / 2;
-
-std::string to_upper(std::string_view text) {
-    std::string upper(text);
-    std::transform(upper.begin(), upper.end(), upper.begin(),
-                   [](unsigned char letter) { return static_cast<char>(std::toupper(letter)); });
-    return upper;
-}
-
-// Parses `text` as a 64-bit integer with the same rules as Redis: an optional "-", then
-// digits with no leading zero. "0" is valid, but "07", "-0", "+5" and " 5" are not.
-std::optional<long long> parse_integer(std::string_view text) {
-    std::string_view digits = text.starts_with('-') ? text.substr(1) : text;
-    if (digits.empty() || (digits.front() == '0' && text.size() > 1)) {
-        return std::nullopt;
-    }
-    long long value = 0;
-    const char* end = text.data() + text.size();
-    auto [parsed_end, error] = std::from_chars(text.data(), end, value);
-    if (error != std::errc{} || parsed_end != end) {
-        return std::nullopt;
-    }
-    return value;
-}
-
-// The error texts are the same as in real Redis, so clients and libraries see what they expect.
-std::string wrong_number_of_arguments(std::string_view command) {
-    return resp::error("ERR wrong number of arguments for '" + std::string(command) + "' command");
-}
-
-std::string wrong_type() {
-    return resp::error("WRONGTYPE Operation against a key holding the wrong kind of value");
-}
-
-std::string not_an_integer() {
-    return resp::error("ERR value is not an integer or out of range");
-}
 
 // Parses a BLPOP timeout in seconds, for example "0", "0.5" or "10". 0 means "wait forever".
 // On success, writes the time into `seconds` and returns nullopt. On failure, returns the error reply.
@@ -139,7 +104,8 @@ std::string encode_stream_entries(std::span<const StreamEntry> entries) {
 
 }  // namespace
 
-CommandExecutor::CommandExecutor(Database& database, const Config& config) : database_(database), config_(config) {}
+CommandExecutor::CommandExecutor(Database& database, const Config& config)
+    : database_(database), config_(config), replication_(config.master_address()) {}
 
 std::optional<std::string> CommandExecutor::execute(ClientId client, const std::vector<std::string>& arguments) {
     // Command names are case-insensitive: PING, ping and PiNg are the same command.
@@ -211,6 +177,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     }
     if (name == "CONFIG") {
         return config(arguments);
+    }
+    if (name == "INFO") {
+        return info(arguments);
     }
     if (name == "INCR") {
         return incr(arguments);
