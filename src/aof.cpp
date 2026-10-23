@@ -3,15 +3,20 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
 
+#include "rdb.hpp"
 #include "resp.hpp"
 
 namespace blazedb::aof {
@@ -52,12 +57,13 @@ std::filesystem::path manifest_path(const Config& config) {
 }  // namespace
 
 const ManifestEntry* Manifest::incremental() const {
+    const ManifestEntry* newest = nullptr;
     for (const ManifestEntry& entry : entries) {
-        if (entry.type == 'i') {
-            return &entry;
+        if (entry.type == 'i' && (newest == nullptr || entry.sequence > newest->sequence)) {
+            newest = &entry;
         }
     }
-    return nullptr;
+    return newest;
 }
 
 Manifest parse_manifest(std::string_view text) {
@@ -120,6 +126,112 @@ Manifest prepare(const Config& config) {
     std::string line = "file " + incremental_name + " seq 1 type i\n";
     write_file_atomically(manifest_file, line);
     return parse_manifest(line);
+}
+
+namespace {
+
+// The commands of the replay run as this client. No real client has a negative id.
+constexpr ClientId kReplayClient = -1;
+
+std::string upper(std::string text) {
+    for (char& character : text) {
+        character = static_cast<char>(std::toupper(static_cast<unsigned char>(character)));
+    }
+    return text;
+}
+
+// Runs the commands of one incremental file. Returns how many ran.
+std::size_t replay_commands(const std::filesystem::path& path, CommandHandler& commands) {
+    if (!std::filesystem::exists(path)) {
+        return 0;  // The manifest names it, but nothing was written yet.
+    }
+    std::string data = read_whole_file(path);
+    std::string_view rest = data;
+
+    resp::CommandParser parser;
+    std::size_t count = 0;
+    std::size_t last_complete_end = 0;                 // Where the last full command ends.
+    std::optional<std::size_t> open_transaction_start;  // Where an unfinished MULTI starts.
+
+    while (!rest.empty()) {
+        std::size_t command_start = data.size() - rest.size();
+        resp::ParseResult parsed = parser.parse(rest);
+        if (parsed.status == resp::ParseStatus::kIncomplete) {
+            break;
+        }
+        if (parsed.status == resp::ParseStatus::kError) {
+            fail(path.string() + " is damaged at byte " + std::to_string(command_start) + ": " + parsed.error);
+        }
+        rest.remove_prefix(parsed.bytes_consumed);
+        last_complete_end = data.size() - rest.size();
+
+        std::string name = upper(parsed.arguments.front());
+        if (name == "SELECT") {
+            // Redis writes "SELECT 0" at the start. BlazeDB has only database 0.
+            if (parsed.arguments.size() != 2 || parsed.arguments[1] != "0") {
+                fail(path.string() + " uses a database other than 0, which BlazeDB does not have");
+            }
+            continue;
+        }
+        if (name == "MULTI") {
+            open_transaction_start = command_start;
+        } else if (name == "EXEC") {
+            open_transaction_start.reset();
+        }
+
+        std::optional<std::string> reply = commands.execute(kReplayClient, parsed.arguments);
+        if (reply && reply->starts_with("-ERR unknown command")) {
+            fail(path.string() + " has a command that BlazeDB does not know: " + parsed.arguments.front());
+        }
+        ++count;
+    }
+
+    // The end of the file is cut off at the first byte that does not belong to a complete
+    // command or a complete transaction. Then new commands are appended after valid data.
+    std::size_t valid_end = open_transaction_start.value_or(last_complete_end);
+    if (open_transaction_start) {
+        commands.execute(kReplayClient, {"DISCARD"});
+    }
+    if (valid_end < data.size()) {
+        const char* what = open_transaction_start ? "transaction (MULTI without EXEC)" : "command";
+        std::cerr << "AOF: " << path.string() << " ends with an incomplete " << what << " (bytes " << valid_end
+                  << " to " << data.size() << "). It is removed, as Redis does." << std::endl;
+        std::filesystem::resize_file(path, valid_end);
+    }
+    commands.forget_client(kReplayClient);
+    return count;
+}
+
+}  // namespace
+
+std::size_t replay(const Config& config, const Manifest& manifest, Database& database, CommandHandler& commands) {
+    std::size_t count = 0;
+
+    // The base file first. Redis writes it as an RDB snapshot ("...base.rdb").
+    for (const ManifestEntry& entry : manifest.entries) {
+        if (entry.type != 'b') {
+            continue;
+        }
+        std::filesystem::path path = directory(config) / entry.file;
+        if (path.extension() == ".rdb") {
+            rdb::load_file(path, database);
+        } else {
+            count += replay_commands(path, commands);
+        }
+    }
+
+    // Then the incremental files, oldest first.
+    std::vector<const ManifestEntry*> incremental;
+    for (const ManifestEntry& entry : manifest.entries) {
+        if (entry.type == 'i') {
+            incremental.push_back(&entry);
+        }
+    }
+    std::ranges::sort(incremental, {}, &ManifestEntry::sequence);
+    for (const ManifestEntry* entry : incremental) {
+        count += replay_commands(directory(config) / entry->file, commands);
+    }
+    return count;
 }
 
 Writer::SyncPolicy Writer::parse_sync_policy(const std::string& appendfsync) {

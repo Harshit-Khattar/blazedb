@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -8,7 +9,9 @@
 
 #include <chrono>
 
+#include "command_handler.hpp"
 #include "config.hpp"
+#include "database.hpp"
 #include "file_descriptor.hpp"
 
 // AOF (append-only file) persistence. The server writes every command that changes data
@@ -30,7 +33,7 @@ struct ManifestEntry {
 struct Manifest {
     std::vector<ManifestEntry> entries;
 
-    // The file that new commands are appended to, or nullptr.
+    // The file that new commands are appended to (the newest incremental file), or nullptr.
     const ManifestEntry* incremental() const;
 };
 
@@ -44,6 +47,14 @@ std::filesystem::path directory(const Config& config);
 // there is no manifest yet, makes an empty incremental file and a manifest that names it.
 // Returns the manifest. Throws on errors, because the server must not run without its log.
 Manifest prepare(const Config& config);
+
+// Rebuilds the data at startup from the files that the manifest lists: first the base
+// file (an RDB snapshot), then every command of the incremental files, in order. Each
+// command runs through `commands`, as if a client sent it. Returns how many commands ran.
+//
+// If the server stopped while it wrote the last command, that command is incomplete. It
+// is ignored and cut off the file, as Redis does. A damaged file throws std::runtime_error.
+std::size_t replay(const Config& config, const Manifest& manifest, Database& database, CommandHandler& commands);
 
 // Appends commands to the incremental AOF file, in the same RESP format that clients send.
 class Writer {

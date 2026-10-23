@@ -27,16 +27,22 @@ int main(int argc, char** argv) {
         blazedb::Config config = blazedb::Config::from_arguments(argc, argv);
 
         blazedb::Database database;
-        blazedb::rdb::load_file(config.rdb_path(), database);
         blazedb::CommandExecutor commands(database, config);
 
+        // Like Redis: with AOF on, the AOF files are the data, and the RDB file is not read.
         std::unique_ptr<blazedb::aof::Writer> append_only_file;
-        if (*config.find("appendonly") == "yes") {
+        if (*config.find("appendonly") != "yes") {
+            blazedb::rdb::load_file(config.rdb_path(), database);
+        } else {
             blazedb::aof::Manifest manifest = blazedb::aof::prepare(config);
+            std::size_t replayed = blazedb::aof::replay(config, manifest, database, commands);
+            std::cout << "AOF: replayed " << replayed << " commands" << std::endl;
+
             const blazedb::aof::ManifestEntry* incremental = manifest.incremental();
             if (incremental == nullptr) {
                 throw std::runtime_error("AOF: the manifest has no incremental file (type i)");
             }
+            // The replay runs without a log, so that it does not write the commands again.
             // The manifest says which file is the log. It is not always the default name.
             append_only_file = std::make_unique<blazedb::aof::Writer>(
                 blazedb::aof::directory(config) / incremental->file,
