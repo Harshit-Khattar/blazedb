@@ -232,6 +232,15 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "GEOADD") {
         return geoadd(arguments);
     }
+    if (name == "GEOPOS") {
+        return geopos(arguments);
+    }
+    if (name == "GEODIST") {
+        return geodist(arguments);
+    }
+    if (name == "GEOSEARCH") {
+        return geosearch(arguments);
+    }
     if (name == "XRANGE") {
         return xrange(arguments);
     }
