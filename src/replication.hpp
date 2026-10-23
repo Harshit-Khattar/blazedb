@@ -19,12 +19,15 @@ struct MasterLink {
     FileDescriptor socket;
     std::string master_replication_id;  // From "+FULLRESYNC <id> <offset>".
     long long master_offset = 0;
+    std::string snapshot;  // The RDB file that the master sent after FULLRESYNC.
+    std::string received;  // Bytes after the snapshot: the first commands of the stream.
 };
 
 // Connects to the master and does the replication handshake:
 //   PING -> +PONG, REPLCONF listening-port <port> -> +OK, REPLCONF capa psync2 -> +OK,
 //   PSYNC ? -1 -> +FULLRESYNC <id> <offset>
-// It waits for each answer (at most a few seconds). Throws std::runtime_error on failure.
+// Then it reads the RDB snapshot. It waits for each answer (at most a few seconds).
+// Throws std::runtime_error on failure.
 MasterLink connect_to_master(const MasterAddress& master, std::uint16_t own_port);
 
 // The replication role and position of this server.
@@ -46,8 +49,13 @@ public:
     // because the data history is not the same any more.
     const std::string& replication_id() const { return replication_id_; }
 
-    // How many bytes of commands this server has sent to its replicas.
+    // A master: how many bytes of commands it has sent to its replicas.
+    // A replica: how many bytes of commands it has processed from its master.
     long long offset() const { return offset_; }
+    void add_to_offset(long long bytes) { offset_ += bytes; }
+
+    // A replica: after the handshake, it takes over the master's ID and offset.
+    void start_following(std::string master_replication_id, long long master_offset);
 
     // A master: the replicas that finished the handshake, with the port that each one
     // gave in REPLCONF listening-port (only for INFO).

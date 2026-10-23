@@ -81,6 +81,16 @@ public:
         }
     }
 
+    // Reads exactly `count` bytes.
+    std::string read_bytes(std::size_t count) {
+        while (buffer_.size() < count) {
+            receive_more();
+        }
+        std::string bytes = buffer_.substr(0, count);
+        buffer_.erase(0, count);
+        return bytes;
+    }
+
     // Bytes that arrived after the last line that was read.
     std::string take_remaining() { return std::exchange(buffer_, {}); }
 
@@ -161,11 +171,26 @@ MasterLink connect_to_master(const MasterAddress& master, std::uint16_t own_port
         fail("the FULLRESYNC offset is not valid: '" + answer + "'");
     }
     link.master_offset = *offset;
+
+    // The snapshot: "$<length>\r\n" and then the bytes, without "\r\n" at the end.
+    std::string header = reader.read_line();
+    std::optional<long long> length = header.starts_with('$') ? parse_integer(header.substr(1)) : std::nullopt;
+    if (!length || *length < 0) {
+        fail("the snapshot header is not valid: '" + header + "'");
+    }
+    link.snapshot = reader.read_bytes(static_cast<std::size_t>(*length));
+    link.received = reader.take_remaining();
     return link;
 }
 
 ReplicationState::ReplicationState(std::optional<MasterAddress> master)
     : master_(std::move(master)), replication_id_(random_replication_id()) {}
+
+void ReplicationState::start_following(std::string master_replication_id, long long master_offset) {
+    replication_id_ = std::move(master_replication_id);
+    offset_ = master_offset;
+    master_link_up_ = true;
+}
 
 void ReplicationState::add_replica(ClientId client) {
     auto port = listening_ports_.find(client);
@@ -196,6 +221,13 @@ std::string CommandExecutor::replconf(ClientId client, const std::vector<std::st
         return resp::error("ERR syntax error");  // The options come in pairs.
     }
     // From here, there are at least 3 words, so arguments[1] and arguments[2] exist.
+    if (to_upper(arguments[1]) == "GETACK") {
+        // The master asks for our position. Only the master gets an answer.
+        if (client != master_link_) {
+            return "";
+        }
+        return resp::array(std::vector<std::string>{"REPLCONF", "ACK", std::to_string(replication_.offset())});
+    }
     if (to_upper(arguments[1]) == "ACK") {
         if (std::optional<long long> offset = parse_integer(arguments[2])) {
             replication_.record_acknowledgement(client, *offset);

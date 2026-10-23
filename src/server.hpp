@@ -19,6 +19,10 @@ public:
     // `commands` runs the commands that the clients send.
     Server(std::uint16_t port, CommandHandler& commands);
 
+    // Adds the connection of a replica to its master. The master sends commands on it,
+    // like a client. `received` is the data that already arrived during the handshake.
+    void add_master_link(FileDescriptor socket, std::string_view received);
+
     // Runs the event loop forever. One thread serves all clients: poll() tells us
     // which sockets are ready, and we serve only those sockets.
     void run();
@@ -45,6 +49,9 @@ private:
     // Gives the replies to clients that stopped waiting, and marks them so that
     // their buffered commands run later in this loop iteration.
     void deliver_unblocked_replies();
+
+    // Queues the messages that commands made for other connections, and sends them.
+    void deliver_outgoing();
 
     // How long poll() can sleep: until the next BLPOP timeout, or forever.
     int poll_timeout_ms() const;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
@@ -37,6 +38,14 @@ public:
     // The earliest time when a waiting client times out, or nullopt if none has a timeout.
     // The server uses it to decide how long poll() can sleep.
     virtual std::optional<Clock::time_point> next_timeout() const = 0;
+
+    // Messages for other connections that commands made, for example the stream of
+    // changes that a master sends to its replicas. The server queues them.
+    virtual std::vector<DeferredReply> take_outgoing() = 0;
+
+    // The server reports the size in bytes of each command that it ran for `client`.
+    // A replica uses it to know its position in the master's stream.
+    virtual void count_processed_bytes(ClientId client, std::size_t bytes) = 0;
 
     // The client disconnected. If it waits, it must stop waiting, so that no element
     // is given to a client that is not there.

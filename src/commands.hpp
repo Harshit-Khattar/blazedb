@@ -24,12 +24,18 @@ public:
     // `arguments[0]` is the command name (any letter case).
     std::optional<std::string> execute(ClientId client, const std::vector<std::string>& arguments) override;
     std::vector<DeferredReply> take_unblocked_replies(Clock::time_point now) override;
+    std::vector<DeferredReply> take_outgoing() override;
+    void count_processed_bytes(ClientId client, std::size_t bytes) override;
 
     // From now on, every command that changes data is also written to `log`.
     // Without a log (the default), nothing is written.
     void set_append_only_file(aof::Writer* log) { append_only_file_ = log; }
 
     ReplicationState& replication() { return replication_; }
+
+    // A replica: `client` is the connection to the master. Its commands run, but get no
+    // reply, except REPLCONF GETACK.
+    void set_master_link(ClientId client) { master_link_ = client; }
     std::optional<Clock::time_point> next_timeout() const override;
     void forget_client(ClientId client) override;
 
@@ -39,6 +45,10 @@ private:
         std::string key;
         StreamId after;
     };
+
+    // Queues the command if the client is in a transaction, or else runs it now.
+    std::optional<std::string> queue_or_run(ClientId client, const std::string& name,
+                                            const std::vector<std::string>& arguments);
 
     // Runs one command now. `name` is the command name in capital letters.
     std::optional<std::string> run_command(ClientId client, const std::string& name,
@@ -143,6 +153,11 @@ private:
     std::unordered_map<std::string, std::unordered_set<ClientId>> watchers_;
 
     aof::Writer* append_only_file_ = nullptr;
+
+    // A replica: the connection to the master, or -1.
+    ClientId master_link_ = -1;
+    // A master: the stream of changes for the replicas, until the server sends it.
+    std::vector<DeferredReply> outgoing_;
     std::vector<std::vector<std::string>> propagated_;
 
     // Keys that got new elements or entries while clients wait for them.

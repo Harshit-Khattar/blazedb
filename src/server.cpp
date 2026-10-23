@@ -121,6 +121,7 @@ void Server::run() {
         // poll() can also wake up because a BLPOP timeout ended. Those clients get
         // their null reply here. Then we continue each client that stopped waiting.
         deliver_unblocked_replies();
+        deliver_outgoing();
         while (!clients_to_resume_.empty()) {
             int client_fd = clients_to_resume_.front();
             clients_to_resume_.pop_front();
@@ -262,6 +263,7 @@ bool Server::run_commands(int client_fd, Client& client) {
 
         connection.consume_input(parsed.bytes_consumed);
         std::optional<std::string> reply = commands_.execute(client_fd, parsed.arguments);
+        commands_.count_processed_bytes(client_fd, parsed.bytes_consumed);
         if (reply) {
             connection.queue_reply(*reply);
         } else {
@@ -271,8 +273,33 @@ bool Server::run_commands(int client_fd, Client& client) {
         // Like Redis, we give pushed elements to waiting clients after each command,
         // so that the next command in this pipeline sees the list after that.
         deliver_unblocked_replies();
+        deliver_outgoing();
     }
     return false;
+}
+
+void Server::add_master_link(FileDescriptor socket, std::string_view received) {
+    int fd = socket.get();
+    auto [entry, added] = clients_.emplace(fd, Client{Connection(std::move(socket)), resp::CommandParser()});
+    entry->second.connection.add_input(received);
+    std::cout << "Connected to the master (fd " << fd << ")" << std::endl;
+    process_client(fd);  // Run the commands that arrived during the handshake.
+}
+
+void Server::deliver_outgoing() {
+    for (DeferredReply& message : commands_.take_outgoing()) {
+        auto found = clients_.find(message.client);
+        if (found == clients_.end()) {
+            continue;
+        }
+        Connection& connection = found->second.connection;
+        connection.queue_reply(message.reply);
+        try {
+            connection.flush();  // Send now. What the OS does not take waits for POLLOUT.
+        } catch (const std::system_error& error) {
+            remove_client(message.client, error.what());
+        }
+    }
 }
 
 void Server::deliver_unblocked_replies() {

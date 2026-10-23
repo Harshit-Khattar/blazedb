@@ -47,6 +47,9 @@ public:
     // It also removes the expired keys that it finds.
     std::vector<std::string> keys();
 
+    // Removes all keys. A replica does it before it loads the master's snapshot.
+    void clear() { entries_.clear(); }
+
     // Removes `key` and its value. Nothing happens if the key does not exist.
     void erase(const std::string& key) { entries_.erase(key); }
 

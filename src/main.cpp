@@ -55,11 +55,22 @@ int main(int argc, char** argv) {
         if (std::optional<blazedb::MasterAddress> master = config.master_address()) {
             try {
                 master_link = blazedb::connect_to_master(*master, config.port());
-                commands.replication().set_master_link_up(true);
-                std::cout << "Replica of " << master->host << ":" << master->port << ", handshake done" << std::endl;
+                // A full copy: the master's snapshot replaces all local data.
+                database.clear();
+                blazedb::rdb::load(master_link->snapshot, database);
+                commands.replication().start_following(master_link->master_replication_id,
+                                                       master_link->master_offset);
+                std::cout << "Replica of " << master->host << ":" << master->port << ", snapshot loaded"
+                          << std::endl;
             } catch (const std::runtime_error& error) {
                 std::cerr << error.what() << std::endl;
+                master_link.reset();
             }
+        }
+        if (master_link) {
+            // The command layer must know the connection before its first command runs.
+            commands.set_master_link(master_link->socket.get());
+            server.add_master_link(std::move(master_link->socket), master_link->received);
         }
 
         server.run();

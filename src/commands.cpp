@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <iostream>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
@@ -110,7 +111,21 @@ CommandExecutor::CommandExecutor(Database& database, const Config& config)
 std::optional<std::string> CommandExecutor::execute(ClientId client, const std::vector<std::string>& arguments) {
     // Command names are case-insensitive: PING, ping and PiNg are the same command.
     std::string name = to_upper(arguments.front());
+    std::optional<std::string> reply = queue_or_run(client, name, arguments);
 
+    // A replica never answers its master, whatever the reply is (also QUEUED or an
+    // error): the master does not read answers, and a real Redis master closes the
+    // connection if it gets one. The one exception is REPLCONF GETACK, which asks for
+    // the replica's position.
+    bool asks_for_position = name == "REPLCONF" && arguments.size() > 1 && to_upper(arguments[1]) == "GETACK";
+    if (client == master_link_ && !asks_for_position) {
+        return "";
+    }
+    return reply;
+}
+
+std::optional<std::string> CommandExecutor::queue_or_run(ClientId client, const std::string& name,
+                                                         const std::vector<std::string>& arguments) {
     // Inside a transaction, commands wait in the client's queue until EXEC. Only the
     // commands that control the transaction run at once.
     auto transaction = transactions_.find(client);
@@ -287,6 +302,11 @@ void CommandExecutor::forget_client(ClientId client) {
     transactions_.erase(client);
     unwatch_all(client);
     replication_.forget_client(client);
+    if (client == master_link_) {
+        master_link_ = -1;
+        replication_.set_master_link_up(false);
+        std::cerr << "replication: the connection to the master was closed" << std::endl;
+    }
 }
 
 void CommandExecutor::notify_list_push(const std::string& key) {
@@ -436,10 +456,36 @@ void CommandExecutor::propagate(std::vector<std::string> command) {
 }
 
 void CommandExecutor::flush_propagated() {
-    if (append_only_file_ != nullptr && !propagated_.empty()) {
+    if (propagated_.empty()) {
+        return;
+    }
+    if (append_only_file_ != nullptr) {
         append_only_file_->append(propagated_);
     }
+
+    // The same changes go to every replica, in the same RESP form. The master's offset
+    // counts these bytes, and the replicas count the same bytes on their side.
+    if (!replication_.is_replica() && replication_.replica_count() > 0) {
+        std::string stream;
+        for (const std::vector<std::string>& command : propagated_) {
+            stream += resp::array(command);
+        }
+        for (const auto& [replica, details] : replication_.replicas()) {
+            outgoing_.push_back({replica, stream});
+        }
+        replication_.add_to_offset(static_cast<long long>(stream.size()));
+    }
     propagated_.clear();
+}
+
+std::vector<DeferredReply> CommandExecutor::take_outgoing() {
+    return std::exchange(outgoing_, {});
+}
+
+void CommandExecutor::count_processed_bytes(ClientId client, std::size_t bytes) {
+    if (client == master_link_) {
+        replication_.add_to_offset(static_cast<long long>(bytes));
+    }
 }
 
 bool CommandExecutor::watched_keys_changed(ClientId client) {

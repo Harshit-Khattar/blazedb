@@ -23,6 +23,10 @@ public:
     std::string_view input() const { return std::string_view(input_).substr(input_start_); }
     void consume_input(std::size_t count);
 
+    // Adds bytes that were received before this object existed (the replica's handshake
+    // can read the first commands of its master together with the snapshot).
+    void add_input(std::string_view bytes) { input_.append(bytes); }
+
     // Adds a reply to the output buffer. flush() sends it.
     void queue_reply(std::string_view reply) { output_.append(reply); }
 
