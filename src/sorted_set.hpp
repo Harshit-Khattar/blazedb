@@ -46,6 +46,10 @@ public:
     // The members at positions `first` to `last` (both included, 0-based, last < size()).
     std::vector<Entry> range_by_rank(std::size_t first, std::size_t last) const;
 
+    // The members with a score from `min` (included) to `max` (not included), in order.
+    // O(log n) to find the start, then one step for each member.
+    std::vector<Entry> range_by_score(double min, double max) const;
+
 private:
     static constexpr int kMaxLevel = 32;     // Enough for 4^32 members.
     static constexpr double kLevelUp = 0.25;  // The chance that a node has one more level.

@@ -217,4 +217,18 @@ std::vector<SortedSet::Entry> SortedSet::range_by_rank(std::size_t first, std::s
     return entries;
 }
 
+std::vector<SortedSet::Entry> SortedSet::range_by_score(double min, double max) const {
+    const Node* node = head_;
+    for (int i = level_ - 1; i >= 0; --i) {
+        while (node->levels[i].next != nullptr && node->levels[i].next->score < min) {
+            node = node->levels[i].next;
+        }
+    }
+    std::vector<Entry> entries;
+    for (node = node->levels[0].next; node != nullptr && node->score < max; node = node->levels[0].next) {
+        entries.emplace_back(node->member, node->score);
+    }
+    return entries;
+}
+
 }  // namespace blazedb
