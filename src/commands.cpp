@@ -654,6 +654,9 @@ std::string CommandExecutor::type(const std::vector<std::string>& arguments) {
     if (std::holds_alternative<Stream>(*value)) {
         return resp::simple_string("stream");
     }
+    if (std::holds_alternative<SortedSet>(*value)) {
+        return resp::simple_string("zset");  // The Redis name for a sorted set.
+    }
     return resp::simple_string("string");
 }
 

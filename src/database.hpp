@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "sorted_set.hpp"
 #include "stream.hpp"
 
 namespace blazedb {
@@ -17,7 +18,7 @@ namespace blazedb {
 using List = std::deque<std::string>;
 
 // Each key holds exactly one type of value. Commands check the type before they use it.
-using Value = std::variant<std::string, List, Stream>;
+using Value = std::variant<std::string, List, Stream, SortedSet>;
 
 // The in-memory key-value store.
 class Database {
