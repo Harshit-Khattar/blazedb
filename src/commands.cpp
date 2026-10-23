@@ -211,6 +211,15 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "XADD") {
         return xadd(arguments);
     }
+    if (name == "ZADD") {
+        return zadd(arguments);
+    }
+    if (name == "ZRANK") {
+        return zrank(arguments);
+    }
+    if (name == "ZRANGE") {
+        return zrange(arguments);
+    }
     if (name == "XRANGE") {
         return xrange(arguments);
     }
@@ -1138,6 +1147,127 @@ std::optional<std::string> CommandExecutor::read_streams(const std::vector<Strea
         return std::nullopt;
     }
     return resp::array_header(streams_with_entries) + streams;
+}
+
+// ZADD key score member [score member ...]
+// Adds members with scores, or changes the score of existing members. Returns how many
+// members are new.
+std::string CommandExecutor::zadd(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 4) {
+        return wrong_number_of_arguments("zadd");
+    }
+    if ((arguments.size() - 2) % 2 != 0) {
+        return resp::error("ERR syntax error");
+    }
+
+    // Like Redis, all scores are checked first, so that a bad score changes nothing.
+    std::vector<std::pair<double, const std::string*>> pairs;
+    for (std::size_t i = 2; i < arguments.size(); i += 2) {
+        std::optional<double> score = parse_double(arguments[i]);
+        if (!score) {
+            return resp::error("ERR value is not a valid float");
+        }
+        pairs.emplace_back(*score, &arguments[i + 1]);
+    }
+
+    auto* set = std::get_if<SortedSet>(&database_.find_or_insert(arguments[1], SortedSet{}));
+    if (!set) {
+        return wrong_type();
+    }
+
+    long long added = 0;
+    bool changed = false;
+    for (const auto& [score, member] : pairs) {
+        std::optional<double> old_score = set->score(*member);
+        if (set->add(*member, score)) {
+            ++added;
+        }
+        changed = changed || !old_score || *old_score != score;
+    }
+    // A ZADD that changes nothing (the same scores again) is not a write.
+    if (changed) {
+        touch(arguments[1]);
+        propagate(arguments);
+    }
+    return resp::integer(added);
+}
+
+// ZRANK key member [WITHSCORE]
+// Returns the 0-based position of `member` in score order, or nil.
+std::string CommandExecutor::zrank(const std::vector<std::string>& arguments) {
+    bool with_score = arguments.size() == 4 && to_upper(arguments[3]) == "WITHSCORE";
+    if (arguments.size() < 3 || arguments.size() > 4) {
+        return wrong_number_of_arguments("zrank");
+    }
+    if (arguments.size() == 4 && !with_score) {
+        return resp::error("ERR syntax error");
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return with_score ? resp::null_array() : resp::null_bulk_string();
+    }
+    auto* set = std::get_if<SortedSet>(value);
+    if (!set) {
+        return wrong_type();
+    }
+    std::optional<std::size_t> rank = set->rank(arguments[2]);
+    if (!rank) {
+        return with_score ? resp::null_array() : resp::null_bulk_string();
+    }
+    if (!with_score) {
+        return resp::integer(static_cast<long long>(*rank));
+    }
+    return resp::array_header(2) + resp::integer(static_cast<long long>(*rank)) +
+           resp::bulk_string(format_double(*set->score(arguments[2])));
+}
+
+// ZRANGE key start stop [WITHSCORES]
+// Returns the members at positions start to stop (both included), in score order.
+// Negative positions count from the end, as in LRANGE.
+std::string CommandExecutor::zrange(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 4) {
+        return wrong_number_of_arguments("zrange");
+    }
+    bool with_scores = false;
+    for (std::size_t i = 4; i < arguments.size(); ++i) {
+        if (to_upper(arguments[i]) != "WITHSCORES") {
+            return resp::error("ERR syntax error");  // BYSCORE, BYLEX, REV and LIMIT are not supported yet.
+        }
+        with_scores = true;
+    }
+    std::optional<long long> start = parse_integer(arguments[2]);
+    std::optional<long long> stop = parse_integer(arguments[3]);
+    if (!start || !stop) {
+        return not_an_integer();
+    }
+
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::array_header(0);
+    }
+    auto* set = std::get_if<SortedSet>(value);
+    if (!set) {
+        return wrong_type();
+    }
+
+    auto length = static_cast<long long>(set->size());
+    long long first = *start < 0 ? std::max(length + *start, 0LL) : *start;
+    long long last = *stop < 0 ? length + *stop : std::min(*stop, length - 1);
+    if (first > last || first >= length) {
+        return resp::array_header(0);
+    }
+
+    std::vector<SortedSet::Entry> entries =
+        set->range_by_rank(static_cast<std::size_t>(first), static_cast<std::size_t>(last));
+    std::string reply = resp::array_header(entries.size() * (with_scores ? 2 : 1));
+    for (const auto& [member, score] : entries) {
+        reply += resp::bulk_string(member);
+        if (with_scores) {
+            reply += resp::bulk_string(format_double(score));
+        }
+    }
+    return reply;
 }
 
 }  // namespace blazedb

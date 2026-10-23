@@ -104,6 +104,9 @@ private:
     std::string lpop(const std::vector<std::string>& arguments);
     std::optional<std::string> blpop(ClientId client, const std::vector<std::string>& arguments);
     std::string xadd(const std::vector<std::string>& arguments);
+    std::string zadd(const std::vector<std::string>& arguments);
+    std::string zrank(const std::vector<std::string>& arguments);
+    std::string zrange(const std::vector<std::string>& arguments);
     std::string xrange(const std::vector<std::string>& arguments);
     std::optional<std::string> xread(ClientId client, const std::vector<std::string>& arguments);
 
