@@ -2,13 +2,38 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <initializer_list>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 
 namespace blazedb {
 
 namespace {
+
+// Parses a TCP port number (1 to 65535), or returns nullopt.
+std::optional<std::uint16_t> parse_port(std::string_view text) {
+    unsigned value = 0;
+    auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value == 0 || value > 65535) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint16_t>(value);
+}
+
+// "<host> <port>" -> {host, port}. Returns nullopt if the text has another form.
+std::optional<MasterAddress> parse_master_address(std::string_view text) {
+    std::size_t space = text.find(' ');
+    if (space == std::string_view::npos || space == 0) {
+        return std::nullopt;
+    }
+    std::optional<std::uint16_t> port = parse_port(text.substr(space + 1));
+    if (!port) {
+        return std::nullopt;
+    }
+    return MasterAddress{std::string(text.substr(0, space)), *port};
+}
 
 bool equal_ignoring_case(std::string_view a, std::string_view b) {
     return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
@@ -28,6 +53,9 @@ Config::Config()
           // When the log is forced to the disk: "always" (after each write),
           // "everysec" (at most once per second), or "no" (the OS decides).
           {"appendfsync", "everysec"},
+          {"port", "6379"},
+          // "<host> <port>" of the master. Empty means that this server is a master.
+          {"replicaof", ""},
       } {}
 
 Config Config::from_arguments(int argc, char** argv) {
@@ -58,6 +86,13 @@ Config Config::from_arguments(int argc, char** argv) {
     };
     require_one_of("appendonly", {"yes", "no"});
     require_one_of("appendfsync", {"always", "everysec", "no"});
+    if (!parse_port(*config.find("port"))) {
+        throw std::invalid_argument("'" + *config.find("port") + "' is not a valid --port (1 to 65535)");
+    }
+    const std::string& replicaof = *config.find("replicaof");
+    if (!replicaof.empty() && !parse_master_address(replicaof)) {
+        throw std::invalid_argument("--replicaof needs \"<host> <port>\", but got '" + replicaof + "'");
+    }
     return config;
 }
 
@@ -72,6 +107,18 @@ const std::string* Config::find(const std::string& name) const {
 
 std::string* Config::find_mutable(const std::string& name) {
     return const_cast<std::string*>(std::as_const(*this).find(name));
+}
+
+std::uint16_t Config::port() const {
+    return *parse_port(*find("port"));
+}
+
+std::optional<MasterAddress> Config::master_address() const {
+    const std::string& replicaof = *find("replicaof");
+    if (replicaof.empty()) {
+        return std::nullopt;
+    }
+    return parse_master_address(replicaof);
 }
 
 std::filesystem::path Config::rdb_path() const {
