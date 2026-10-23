@@ -189,9 +189,13 @@ void ReplicationState::forget_client(ClientId client) {
 // After the handshake, a replica sends "REPLCONF ACK <offset>" to report how much of
 // the command stream it has processed. That one never gets a reply.
 std::string CommandExecutor::replconf(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() == 1) {
+        return resp::simple_string("OK");  // No options: nothing to do, as in Redis.
+    }
     if (arguments.size() % 2 == 0) {
         return resp::error("ERR syntax error");  // The options come in pairs.
     }
+    // From here, there are at least 3 words, so arguments[1] and arguments[2] exist.
     if (to_upper(arguments[1]) == "ACK") {
         if (std::optional<long long> offset = parse_integer(arguments[2])) {
             replication_.record_acknowledgement(client, *offset);
