@@ -220,6 +220,15 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "ZRANGE") {
         return zrange(arguments);
     }
+    if (name == "ZCARD") {
+        return zcard(arguments);
+    }
+    if (name == "ZSCORE") {
+        return zscore(arguments);
+    }
+    if (name == "ZREM") {
+        return zrem(arguments);
+    }
     if (name == "XRANGE") {
         return xrange(arguments);
     }
@@ -1268,6 +1277,76 @@ std::string CommandExecutor::zrange(const std::vector<std::string>& arguments) {
         }
     }
     return reply;
+}
+
+// ZCARD key
+// Returns the number of members, or 0 if the key does not exist.
+std::string CommandExecutor::zcard(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 2) {
+        return wrong_number_of_arguments("zcard");
+    }
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::integer(0);
+    }
+    auto* set = std::get_if<SortedSet>(value);
+    if (!set) {
+        return wrong_type();
+    }
+    return resp::integer(static_cast<long long>(set->size()));
+}
+
+// ZSCORE key member
+// Returns the score of `member` as a bulk string, or nil.
+std::string CommandExecutor::zscore(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 3) {
+        return wrong_number_of_arguments("zscore");
+    }
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::null_bulk_string();
+    }
+    auto* set = std::get_if<SortedSet>(value);
+    if (!set) {
+        return wrong_type();
+    }
+    std::optional<double> score = set->score(arguments[2]);
+    if (!score) {
+        return resp::null_bulk_string();
+    }
+    return resp::bulk_string(format_double(*score));
+}
+
+// ZREM key member [member ...]
+// Removes the members and returns how many were in the set.
+std::string CommandExecutor::zrem(const std::vector<std::string>& arguments) {
+    if (arguments.size() < 3) {
+        return wrong_number_of_arguments("zrem");
+    }
+    Value* value = database_.find(arguments[1]);
+    if (!value) {
+        return resp::integer(0);
+    }
+    auto* set = std::get_if<SortedSet>(value);
+    if (!set) {
+        return wrong_type();
+    }
+
+    long long removed = 0;
+    for (auto member = arguments.begin() + 2; member != arguments.end(); ++member) {
+        if (set->remove(*member)) {
+            ++removed;
+        }
+    }
+    if (removed > 0) {
+        // Like lists, an empty sorted set does not stay: the key disappears.
+        if (set->empty()) {
+            database_.erase(arguments[1]);
+        }
+        touch(arguments[1]);
+        propagate(arguments);
+    }
+    return resp::integer(removed);
 }
 
 }  // namespace blazedb

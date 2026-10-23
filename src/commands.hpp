@@ -107,6 +107,9 @@ private:
     std::string zadd(const std::vector<std::string>& arguments);
     std::string zrank(const std::vector<std::string>& arguments);
     std::string zrange(const std::vector<std::string>& arguments);
+    std::string zcard(const std::vector<std::string>& arguments);
+    std::string zscore(const std::vector<std::string>& arguments);
+    std::string zrem(const std::vector<std::string>& arguments);
     std::string xrange(const std::vector<std::string>& arguments);
     std::optional<std::string> xread(ClientId client, const std::vector<std::string>& arguments);
 
