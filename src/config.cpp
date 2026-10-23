@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 #include <stdexcept>
 #include <string_view>
 
@@ -20,6 +21,13 @@ Config::Config()
           // Like Redis, the default directory is the one where the server starts.
           {"dir", std::filesystem::current_path().string()},
           {"dbfilename", "dump.rdb"},
+          // AOF (append-only file): "yes" makes the server write each change to a log.
+          {"appendonly", "no"},
+          {"appenddirname", "appendonlydir"},  // A directory inside `dir`.
+          {"appendfilename", "appendonly.aof"},
+          // When the log is forced to the disk: "always" (after each write),
+          // "everysec" (at most once per second), or "no" (the OS decides).
+          {"appendfsync", "everysec"},
       } {}
 
 Config Config::from_arguments(int argc, char** argv) {
@@ -39,6 +47,17 @@ Config Config::from_arguments(int argc, char** argv) {
         }
         *value = argv[i + 1];
     }
+
+    // Some settings permit only a few values. Like Redis, we stop at startup for any
+    // other value, so that a typing mistake does not silently change how data is saved.
+    auto require_one_of = [&config](const std::string& name, std::initializer_list<std::string_view> allowed) {
+        const std::string& value = *config.find(name);
+        if (std::ranges::find(allowed, value) == allowed.end()) {
+            throw std::invalid_argument("'" + value + "' is not a valid value for --" + name);
+        }
+    };
+    require_one_of("appendonly", {"yes", "no"});
+    require_one_of("appendfsync", {"always", "everysec", "no"});
     return config;
 }
 
