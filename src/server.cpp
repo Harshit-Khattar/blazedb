@@ -38,6 +38,11 @@ constexpr std::size_t kMaxInputBufferSize = 1024 * 1024 * 1024;
 // it reads its replies. Thus, a client that never reads cannot fill our memory.
 constexpr std::size_t kMaxPendingOutput = 1024 * 1024;
 
+// Like the Redis default for replicas: a replica with more unsent data than this does not
+// read fast enough, so the master closes its connection. It can connect again and get a
+// new full copy.
+constexpr std::size_t kMaxReplicaOutput = 256 * 1024 * 1024;
+
 // While accept is paused, poll() wakes up after this time so that we can try again.
 constexpr int kAcceptRetryDelayMs = 100;
 
@@ -126,6 +131,13 @@ void Server::run() {
             int client_fd = clients_to_resume_.front();
             clients_to_resume_.pop_front();
             process_client(client_fd);
+        }
+
+        // The safe point: no command is running now.
+        for (auto& [client_fd, reason] : std::exchange(clients_to_drop_, {})) {
+            if (clients_.contains(client_fd)) {
+                remove_client(client_fd, reason);
+            }
         }
     }
 }
@@ -293,11 +305,21 @@ void Server::deliver_outgoing() {
             continue;
         }
         Connection& connection = found->second.connection;
+        if (connection.is_closing()) {
+            continue;  // Already marked to be dropped.
+        }
         connection.queue_reply(message.reply);
+        if (connection.pending_output_size() > kMaxReplicaOutput) {
+            connection.close_after_flush();  // Stop reading from it, and send nothing more.
+            clients_to_drop_.emplace_back(message.client, "dropped: the replica does not read fast enough");
+            continue;
+        }
         try {
             connection.flush();  // Send now. What the OS does not take waits for POLLOUT.
         } catch (const std::system_error& error) {
-            remove_client(message.client, error.what());
+            // Not now: this can be the client whose command is running.
+            connection.close_after_flush();
+            clients_to_drop_.emplace_back(message.client, error.what());
         }
     }
 }

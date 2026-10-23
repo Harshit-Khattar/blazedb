@@ -4,6 +4,8 @@
 #include <deque>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "command_handler.hpp"
 #include "connection.hpp"
@@ -63,6 +65,11 @@ private:
 
     // All connected clients, by their file descriptor.
     std::unordered_map<int, Client> clients_;
+
+    // Connections to close at a safe point of the event loop. A client must never be
+    // removed in the middle of another client's command: run_commands() can still be
+    // using it.
+    std::vector<std::pair<int, std::string>> clients_to_drop_;  // fd, reason
 
     // Clients that just stopped waiting. We run their buffered commands at the end of
     // the loop iteration, not at once, so that one command never runs inside another.
