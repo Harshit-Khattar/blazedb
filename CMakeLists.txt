@@ -27,6 +27,7 @@ add_executable(blazedb
     src/geo.cpp
     src/geo_commands.cpp
     src/glob.cpp
+    src/listpack.cpp
     src/main.cpp
     src/rdb.cpp
     src/replication.cpp
