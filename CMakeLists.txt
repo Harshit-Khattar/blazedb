@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.20)
 
 project(blazedb LANGUAGES CXX)
 
+# Without a build type, CMake compiles with no optimizations at all. A database server
+# should be fast by default: -O2, with debug symbols for profiling and crash reports.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
