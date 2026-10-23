@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -284,7 +285,12 @@ SortedSet read_sorted_set(Reader& reader) {
     std::uint64_t size = reader.read_length();
     for (std::uint64_t i = 0; i < size; ++i) {
         std::string member = reader.read_string();
-        set.add(member, read_binary_double(reader));
+        double score = read_binary_double(reader);
+        // NaN is not a valid score: it breaks the order, because every comparison is false.
+        if (std::isnan(score)) {
+            fail("a sorted set score is not a number");
+        }
+        set.add(member, score);
     }
     return set;
 }
