@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "aof.hpp"
 #include "blocked_clients.hpp"
 #include "command_handler.hpp"
 #include "config.hpp"
@@ -22,6 +23,10 @@ public:
     // `arguments[0]` is the command name (any letter case).
     std::optional<std::string> execute(ClientId client, const std::vector<std::string>& arguments) override;
     std::vector<DeferredReply> take_unblocked_replies(Clock::time_point now) override;
+
+    // From now on, every command that changes data is also written to `log`.
+    // Without a log (the default), nothing is written.
+    void set_append_only_file(aof::Writer* log) { append_only_file_ = log; }
     std::optional<Clock::time_point> next_timeout() const override;
     void forget_client(ClientId client) override;
 
@@ -47,6 +52,15 @@ private:
 
     // True if a key that `client` watches changed since WATCH.
     bool watched_keys_changed(ClientId client);
+
+    // Records a command that changed data, in a form that gives the same result when it
+    // runs again later, for example at startup from the AOF file. Redis calls this
+    // "propagation". Examples: SET ... PX 100 is recorded as SET ... PXAT <Unix time>,
+    // and XADD with "*" is recorded with the ID that it got.
+    void propagate(std::vector<std::string> command);
+
+    // Writes the recorded commands to the AOF file, and empties the record.
+    void flush_propagated();
 
     // Call after a command changed `key`. Every client that watches the key is marked,
     // so that its next EXEC fails. Redis calls this signalModifiedKey().
@@ -120,6 +134,9 @@ private:
     // The other direction: for each watched key, the clients that watch it. A write to
     // a key must find its watchers quickly, without a search through all clients.
     std::unordered_map<std::string, std::unordered_set<ClientId>> watchers_;
+
+    aof::Writer* append_only_file_ = nullptr;
+    std::vector<std::vector<std::string>> propagated_;
 
     // Keys that got new elements or entries while clients wait for them.
     std::vector<std::string> ready_lists_;

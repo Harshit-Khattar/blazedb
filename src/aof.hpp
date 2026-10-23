@@ -6,7 +6,10 @@
 #include <string_view>
 #include <vector>
 
+#include <chrono>
+
 #include "config.hpp"
+#include "file_descriptor.hpp"
 
 // AOF (append-only file) persistence. The server writes every command that changes data
 // to a log file. At startup, it runs the logged commands again to rebuild the data.
@@ -41,5 +44,33 @@ std::filesystem::path directory(const Config& config);
 // there is no manifest yet, makes an empty incremental file and a manifest that names it.
 // Returns the manifest. Throws on errors, because the server must not run without its log.
 Manifest prepare(const Config& config);
+
+// Appends commands to the incremental AOF file, in the same RESP format that clients send.
+class Writer {
+public:
+    // When the written bytes are forced from the OS cache to the disk:
+    enum class SyncPolicy {
+        kAlways,       // After each write, before the client gets its reply. The safest.
+        kEverySecond,  // At most once per second. A crash of the OS can lose 1 second.
+        kNever,        // The OS decides. The fastest.
+    };
+
+    static SyncPolicy parse_sync_policy(const std::string& appendfsync);
+
+    // Opens the file for appending, and makes it if it does not exist.
+    Writer(const std::filesystem::path& path, SyncPolicy policy);
+
+    // Appends the commands. Throws std::runtime_error if the disk does not accept them:
+    // the server must stop, because it cannot keep its promise to save the data.
+    void append(const std::vector<std::vector<std::string>>& commands);
+
+private:
+    void sync();
+
+    FileDescriptor file_;
+    std::filesystem::path path_;
+    SyncPolicy policy_;
+    std::chrono::steady_clock::time_point last_sync_;
+};
 
 }  // namespace blazedb::aof

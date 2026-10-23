@@ -1,11 +1,18 @@
 #include "aof.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <charconv>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+
+#include "resp.hpp"
 
 namespace blazedb::aof {
 
@@ -113,6 +120,66 @@ Manifest prepare(const Config& config) {
     std::string line = "file " + incremental_name + " seq 1 type i\n";
     write_file_atomically(manifest_file, line);
     return parse_manifest(line);
+}
+
+Writer::SyncPolicy Writer::parse_sync_policy(const std::string& appendfsync) {
+    if (appendfsync == "always") {
+        return SyncPolicy::kAlways;
+    }
+    if (appendfsync == "no") {
+        return SyncPolicy::kNever;
+    }
+    return SyncPolicy::kEverySecond;
+}
+
+Writer::Writer(const std::filesystem::path& path, SyncPolicy policy)
+    // O_APPEND: every write goes to the end of the file, also if the file grew meanwhile.
+    : file_(::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644)),
+      path_(path),
+      policy_(policy),
+      last_sync_(std::chrono::steady_clock::now()) {
+    if (!file_.is_valid()) {
+        fail("cannot open " + path.string() + ": " + std::strerror(errno));
+    }
+}
+
+void Writer::append(const std::vector<std::vector<std::string>>& commands) {
+    std::string bytes;
+    for (const std::vector<std::string>& command : commands) {
+        bytes += resp::array(command);
+    }
+
+    std::string_view remaining = bytes;
+    while (!remaining.empty()) {
+        ssize_t written = ::write(file_.get(), remaining.data(), remaining.size());
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fail("cannot write to " + path_.string() + ": " + std::strerror(errno));
+        }
+        remaining.remove_prefix(static_cast<std::size_t>(written));
+    }
+
+    auto now = std::chrono::steady_clock::now();
+    if (policy_ == SyncPolicy::kAlways ||
+        (policy_ == SyncPolicy::kEverySecond && now - last_sync_ >= std::chrono::seconds(1))) {
+        sync();
+        last_sync_ = now;
+    }
+}
+
+void Writer::sync() {
+#ifdef __APPLE__
+    // On macOS, fsync() only gives the data to the disk drive, which can still keep it in
+    // its own cache. F_FULLFSYNC waits until it is really stored. Redis does the same.
+    int result = ::fcntl(file_.get(), F_FULLFSYNC);
+#else
+    int result = ::fdatasync(file_.get());
+#endif
+    if (result != 0) {
+        fail("cannot sync " + path_.string() + ": " + std::strerror(errno));
+    }
 }
 
 }  // namespace blazedb::aof

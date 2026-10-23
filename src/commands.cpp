@@ -167,7 +167,11 @@ std::optional<std::string> CommandExecutor::execute(ClientId client, const std::
         return resp::simple_string("QUEUED");
     }
 
-    return run_command(client, name, arguments);
+    std::optional<std::string> reply = run_command(client, name, arguments);
+    // The changes are in the log before the client gets the reply. With appendfsync
+    // always, they are also on the disk.
+    flush_propagated();
+    return reply;
 }
 
 std::optional<std::string> CommandExecutor::run_command(ClientId client, const std::string& name,
@@ -288,6 +292,7 @@ std::vector<DeferredReply> CommandExecutor::take_unblocked_replies(Clock::time_p
         replies.push_back({client, resp::null_array()});
     }
 
+    flush_propagated();
     return replies;
 }
 
@@ -324,6 +329,8 @@ std::string CommandExecutor::pop_for_blocked_client(const std::string& key, List
     std::string element = std::move(list.front());
     list.pop_front();
     touch(key);
+    // A BLPOP that got an element is the same as an LPOP. A replay must never wait.
+    propagate({"LPOP", key});
     std::vector<std::string> reply{key, std::move(element)};
     if (list.empty()) {
         database_.erase(key);
@@ -382,6 +389,7 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
 
     // The server has one thread, so no other client's command can run between these
     // commands. That is what makes the transaction atomic.
+    std::size_t first_propagated = propagated_.size();
     std::string reply = resp::array_header(queued.size());
     for (const std::vector<std::string>& command : queued) {
         std::optional<std::string> result = run_command(client, to_upper(command.front()), command);
@@ -394,6 +402,13 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
             result = resp::null_array();
         }
         reply += *result;
+    }
+
+    // In the log, the changes of the transaction are wrapped in MULTI and EXEC, so that a
+    // replay also runs them all together, or none of them.
+    if (propagated_.size() > first_propagated) {
+        propagated_.insert(propagated_.begin() + static_cast<std::ptrdiff_t>(first_propagated), {"MULTI"});
+        propagated_.push_back({"EXEC"});
     }
     return reply;
 }
@@ -438,6 +453,17 @@ std::string CommandExecutor::watch(ClientId client, const std::vector<std::strin
         }
     }
     return resp::simple_string("OK");
+}
+
+void CommandExecutor::propagate(std::vector<std::string> command) {
+    propagated_.push_back(std::move(command));
+}
+
+void CommandExecutor::flush_propagated() {
+    if (append_only_file_ != nullptr && !propagated_.empty()) {
+        append_only_file_->append(propagated_);
+    }
+    propagated_.clear();
 }
 
 bool CommandExecutor::watched_keys_changed(ClientId client) {
@@ -553,6 +579,13 @@ std::string CommandExecutor::set(const std::vector<std::string>& arguments) {
     }
     database_.set(arguments[1], arguments[2], expires_at);
     touch(arguments[1]);
+    // A lifetime (EX/PX) is recorded as a fixed time (PXAT). Otherwise a replay after a
+    // restart would give the key a new, full lifetime.
+    if (expires_at_unix_ms) {
+        propagate({"SET", arguments[1], arguments[2], "PXAT", std::to_string(*expires_at_unix_ms)});
+    } else {
+        propagate({"SET", arguments[1], arguments[2]});
+    }
     return resp::simple_string("OK");
 }
 
@@ -665,6 +698,7 @@ std::string CommandExecutor::incr(const std::vector<std::string>& arguments) {
     if (!value) {
         database_.set(arguments[1], std::string("1"));
         touch(arguments[1]);
+        propagate(arguments);
         return resp::integer(1);
     }
     auto* text = std::get_if<std::string>(value);
@@ -684,6 +718,7 @@ std::string CommandExecutor::incr(const std::vector<std::string>& arguments) {
     long long result = *number + 1;
     *text = std::to_string(result);
     touch(arguments[1]);
+    propagate(arguments);
     return resp::integer(result);
 }
 
@@ -703,6 +738,7 @@ std::string CommandExecutor::rpush(const std::vector<std::string>& arguments) {
     auto length = static_cast<long long>(list->size());
     notify_list_push(arguments[1]);
     touch(arguments[1]);
+    propagate(arguments);
     return resp::integer(length);
 }
 
@@ -758,6 +794,7 @@ std::string CommandExecutor::lpush(const std::vector<std::string>& arguments) {
     auto length = static_cast<long long>(list->size());
     notify_list_push(arguments[1]);
     touch(arguments[1]);
+    propagate(arguments);
     return resp::integer(length);
 }
 
@@ -810,6 +847,7 @@ std::string CommandExecutor::lpop(const std::vector<std::string>& arguments) {
     list->erase(list->begin(), list->begin() + take);
     if (take > 0) {
         touch(arguments[1]);
+        propagate(arguments);
     }
 
     // Redis never keeps an empty list: the key disappears with its last element.
@@ -915,6 +953,10 @@ std::string CommandExecutor::xadd(const std::vector<std::string>& arguments) {
     stream->last_id = *id;
     notify_stream_add(arguments[1]);
     touch(arguments[1]);
+    // With the real ID, not "*" or "5-*": a replay must make the same ID again.
+    std::vector<std::string> logged{"XADD", arguments[1], id->to_string()};
+    logged.insert(logged.end(), arguments.begin() + 3, arguments.end());
+    propagate(std::move(logged));
 
     return resp::bulk_string(id->to_string());
 }
