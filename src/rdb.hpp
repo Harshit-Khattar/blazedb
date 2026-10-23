@@ -25,8 +25,4 @@ std::string snapshot(const Database& database);
 // then renames it, so that a crash never leaves a half-written file at `path`.
 void save_file(const std::filesystem::path& path, const Database& database);
 
-// A valid RDB file with no keys: the header, the end marker, and the checksum. A master
-// sends it to a new replica when it has no data to copy.
-std::string empty_snapshot();
-
 }  // namespace blazedb::rdb

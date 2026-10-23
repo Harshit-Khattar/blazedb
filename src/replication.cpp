@@ -263,6 +263,8 @@ std::string CommandExecutor::replconf(ClientId client, const std::vector<std::st
 // PSYNC replication-id offset
 // The last step of the handshake. BlazeDB keeps no history of old commands, so it
 // always answers with a full copy: FULLRESYNC, and then an RDB snapshot of the data.
+// The snapshot and the offset are taken at the same moment (no other command runs in
+// between), and every write after this moment goes to the replica as a command.
 std::string CommandExecutor::psync(ClientId client, const std::vector<std::string>& arguments) {
     if (arguments.size() != 3) {
         return wrong_number_of_arguments("psync");
@@ -274,7 +276,7 @@ std::string CommandExecutor::psync(ClientId client, const std::vector<std::strin
     std::string reply = resp::simple_string("FULLRESYNC " + replication_.replication_id() + " " +
                                             std::to_string(replication_.offset()));
     // The snapshot looks like a bulk string, but without the "\r\n" at the end.
-    std::string snapshot = rdb::empty_snapshot();
+    std::string snapshot = rdb::snapshot(database_);
     reply += "$" + std::to_string(snapshot.size()) + "\r\n" + snapshot;
 
     replication_.add_replica(client);
