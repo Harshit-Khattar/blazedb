@@ -3,6 +3,7 @@
 #include <exception>
 #include <iostream>
 
+#include "aof.hpp"
 #include "commands.hpp"
 #include "config.hpp"
 #include "database.hpp"
@@ -22,6 +23,10 @@ int main(int argc, char** argv) {
 
     try {
         blazedb::Config config = blazedb::Config::from_arguments(argc, argv);
+
+        if (*config.find("appendonly") == "yes") {
+            blazedb::aof::prepare(config);
+        }
 
         blazedb::Database database;
         blazedb::rdb::load_file(config.rdb_path(), database);
