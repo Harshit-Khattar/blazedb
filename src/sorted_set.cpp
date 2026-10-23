@@ -1,6 +1,7 @@
 #include "sorted_set.hpp"
 
 #include <array>
+#include <random>
 
 namespace blazedb {
 
@@ -62,10 +63,14 @@ bool SortedSet::comes_before(const Node* node, double score, const std::string& 
 }
 
 int SortedSet::random_level() {
+    // One generator for all sorted sets. A std::mt19937 is about 2.5 KB, and a member
+    // would make every database value (a std::variant is as large as its largest type)
+    // that large, also a short string.
+    static std::mt19937 random{std::random_device{}()};
     // Each node is on level 1; with chance 1/4 also on level 2, 1/16 on level 3, ...
     std::uniform_real_distribution<double> chance(0.0, 1.0);
     int level = 1;
-    while (level < kMaxLevel && chance(random_) < kLevelUp) {
+    while (level < kMaxLevel && chance(random) < kLevelUp) {
         ++level;
     }
     return level;

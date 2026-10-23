@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <optional>
-#include <random>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -77,7 +76,6 @@ private:
     Node* head_;  // A sentinel node with kMaxLevel levels. It holds no member.
     int level_ = 1;
     std::unordered_map<std::string, double> scores_;
-    std::mt19937 random_{std::random_device{}()};
 };
 
 }  // namespace blazedb
