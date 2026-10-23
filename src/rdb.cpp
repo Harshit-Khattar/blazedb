@@ -1,5 +1,11 @@
 #include "rdb.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace blazedb::rdb {
 
@@ -237,6 +244,138 @@ void load(std::string_view data, Database& database) {
                 fail("value type or item " + std::to_string(op) + " is not supported");
         }
     }
+}
+
+namespace {
+
+// Builds the bytes of an RDB file: the same formats that the Reader reads.
+class Writer {
+public:
+    void byte(std::uint8_t value) { bytes_ += static_cast<char>(value); }
+
+    void little_endian(std::uint64_t value, std::size_t byte_count) {
+        for (std::size_t i = 0; i < byte_count; ++i) {
+            byte(static_cast<std::uint8_t>(value >> (8 * i)));
+        }
+    }
+
+    void big_endian(std::uint64_t value, std::size_t byte_count) {
+        for (std::size_t i = byte_count; i > 0; --i) {
+            byte(static_cast<std::uint8_t>(value >> (8 * (i - 1))));
+        }
+    }
+
+    // The smallest of the length formats that read_length() understands.
+    void length(std::uint64_t value) {
+        if (value < (1 << 6)) {
+            byte(static_cast<std::uint8_t>(value));
+        } else if (value < (1 << 14)) {
+            byte(static_cast<std::uint8_t>(0x40 | (value >> 8)));
+            byte(static_cast<std::uint8_t>(value & 0xFF));
+        } else if (value <= 0xFFFFFFFFULL) {
+            byte(0x80);
+            big_endian(value, 4);
+        } else {
+            byte(0x81);
+            big_endian(value, 8);
+        }
+    }
+
+    void string(std::string_view text) {
+        length(text.size());
+        bytes_ += text;
+    }
+
+    std::string& bytes() { return bytes_; }
+
+private:
+    std::string bytes_;
+};
+
+void write_value(Writer& writer, const std::string& key, const Value& value) {
+    if (const auto* text = std::get_if<std::string>(&value)) {
+        writer.byte(kTypeString);
+        writer.string(key);
+        writer.string(*text);
+        return;
+    }
+    fail("cannot save the type of key '" + key + "' yet");
+}
+
+}  // namespace
+
+std::string snapshot(const Database& database) {
+    Writer writer;
+    writer.bytes() = "REDIS0011";
+    writer.byte(kOpAuxiliary);
+    writer.string("redis-ver");
+    writer.string("7.2.0");  // The RDB version 11 format is the one of Redis 7.2.
+    writer.byte(kOpAuxiliary);
+    writer.string("redis-bits");
+    writer.string("64");
+
+    std::size_t key_count = 0;
+    std::size_t expiry_count = 0;
+    database.for_each([&](const std::string&, const Value&, const std::optional<Database::Clock::time_point>& expires_at) {
+        ++key_count;
+        expiry_count += expires_at.has_value() ? 1 : 0;
+    });
+    writer.byte(kOpSelectDb);
+    writer.length(0);
+    writer.byte(kOpResizeDb);
+    writer.length(key_count);
+    writer.length(expiry_count);
+
+    database.for_each([&](const std::string& key, const Value& value,
+                          const std::optional<Database::Clock::time_point>& expires_at) {
+        if (expires_at) {
+            writer.byte(kOpExpireMilliseconds);
+            writer.little_endian(static_cast<std::uint64_t>(Database::to_unix_milliseconds(*expires_at)), 8);
+        }
+        write_value(writer, key, value);
+    });
+
+    writer.byte(kOpEndOfFile);
+    std::uint64_t checksum = crc64(writer.bytes());
+    writer.little_endian(checksum, 8);
+    return std::move(writer.bytes());
+}
+
+void save_file(const std::filesystem::path& path, const Database& database) {
+    std::string data = snapshot(database);
+
+    std::filesystem::path temporary = path;
+    temporary += ".tmp-" + std::to_string(::getpid());
+    int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        fail("cannot create " + temporary.string() + ": " + std::strerror(errno));
+    }
+    std::string_view rest = data;
+    while (!rest.empty()) {
+        ssize_t written = ::write(fd, rest.data(), rest.size());
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written < 0) {
+            int error = errno;
+            ::close(fd);
+            ::unlink(temporary.c_str());
+            fail("cannot write " + temporary.string() + ": " + std::strerror(error));
+        }
+        rest.remove_prefix(static_cast<std::size_t>(written));
+    }
+    // The data must be on the disk before the rename makes it the real file.
+#ifdef __APPLE__
+    bool synced = ::fcntl(fd, F_FULLFSYNC) == 0;
+#else
+    bool synced = ::fsync(fd) == 0;
+#endif
+    ::close(fd);
+    if (!synced) {
+        ::unlink(temporary.c_str());
+        fail("cannot sync " + temporary.string());
+    }
+    std::filesystem::rename(temporary, path);  // Atomic: the old file or the new one, never half.
 }
 
 std::string empty_snapshot() {

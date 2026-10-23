@@ -44,6 +44,18 @@ public:
     // Returns the value of `key`. If the key does not exist, it first stores `initial` there.
     Value& find_or_insert(const std::string& key, Value initial);
 
+    // Calls visit(key, value, expires_at) for each key that has not expired. A snapshot
+    // (SAVE) uses it to write every key.
+    template <typename Visitor>
+    void for_each(Visitor&& visit) const {
+        Clock::time_point now = Clock::now();
+        for (const auto& [key, entry] : entries_) {
+            if (!entry.expires_at || *entry.expires_at > now) {
+                visit(key, entry.value, entry.expires_at);
+            }
+        }
+    }
+
     // The names of all keys that have not expired, in no particular order.
     // It also removes the expired keys that it finds.
     std::vector<std::string> keys();

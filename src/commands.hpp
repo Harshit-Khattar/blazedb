@@ -87,6 +87,7 @@ private:
     std::string keys(const std::vector<std::string>& arguments);
     std::string config(const std::vector<std::string>& arguments);
     std::string info(const std::vector<std::string>& arguments);
+    std::string save(const std::vector<std::string>& arguments);
     std::string replconf(ClientId client, const std::vector<std::string>& arguments);
     std::string psync(ClientId client, const std::vector<std::string>& arguments);
     std::optional<std::string> wait(ClientId client, const std::vector<std::string>& arguments);

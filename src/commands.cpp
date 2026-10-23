@@ -21,6 +21,7 @@
 
 #include "command_helpers.hpp"
 #include "glob.hpp"
+#include "rdb.hpp"
 #include "resp.hpp"
 
 namespace blazedb {
@@ -177,6 +178,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     }
     if (name == "INFO") {
         return info(arguments);
+    }
+    if (name == "SAVE") {
+        return save(arguments);
     }
     if (name == "REPLCONF") {
         return replconf(client, arguments);
@@ -749,6 +753,21 @@ std::string CommandExecutor::config(const std::vector<std::string>& arguments) {
         }
     }
     return resp::array(reply);
+}
+
+// SAVE
+// Writes a snapshot of all the data to <dir>/<dbfilename>. The server waits until the
+// file is complete (BGSAVE does it in the background).
+std::string CommandExecutor::save(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 1) {
+        return wrong_number_of_arguments("save");
+    }
+    try {
+        rdb::save_file(config_.rdb_path(), database_);
+    } catch (const std::exception& error) {
+        return resp::error(std::string("ERR ") + error.what());
+    }
+    return resp::simple_string("OK");
 }
 
 // INCR key
