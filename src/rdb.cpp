@@ -239,6 +239,16 @@ void load(std::string_view data, Database& database) {
     }
 }
 
+std::string empty_snapshot() {
+    std::string snapshot = "REDIS0011";
+    snapshot += static_cast<char>(kOpEndOfFile);
+    std::uint64_t checksum = crc64(snapshot);
+    for (int i = 0; i < 8; ++i) {
+        snapshot += static_cast<char>((checksum >> (8 * i)) & 0xFF);  // little-endian
+    }
+    return snapshot;
+}
+
 void load_file(const std::filesystem::path& path, Database& database) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
