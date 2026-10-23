@@ -159,6 +159,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "UNWATCH") {
         return unwatch(client, arguments);
     }
+    if (name == "ACL") {
+        return acl(client, arguments);
+    }
     if (name == "PING") {
         return ping(arguments);
     }
@@ -351,6 +354,7 @@ void CommandExecutor::forget_client(ClientId client) {
     stream_waiters_.unblock(client);
     blocked_reads_.erase(client);
     transactions_.erase(client);
+    users_.erase(client);
     unwatch_all(client);
     replication_.forget_client(client);
     std::erase_if(waiting_for_replicas_, [client](const ReplicaWait& wait) { return wait.client == client; });

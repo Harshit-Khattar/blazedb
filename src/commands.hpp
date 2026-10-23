@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "access_control.hpp"
 #include "aof.hpp"
 #include "blocked_clients.hpp"
 #include "command_handler.hpp"
@@ -115,6 +116,7 @@ private:
     std::string zcard(const std::vector<std::string>& arguments);
     std::string zscore(const std::vector<std::string>& arguments);
     std::string zrem(const std::vector<std::string>& arguments);
+    std::string acl(ClientId client, const std::vector<std::string>& arguments);
     std::string geoadd(const std::vector<std::string>& arguments);
     std::string geopos(const std::vector<std::string>& arguments);
     std::string geodist(const std::vector<std::string>& arguments);
@@ -173,6 +175,10 @@ private:
     // The other direction: for each watched key, the clients that watch it. A write to
     // a key must find its watchers quickly, without a search through all clients.
     std::unordered_map<std::string, std::unordered_set<ClientId>> watchers_;
+
+    // Users and passwords, and the user that each client is logged in as.
+    AccessControl access_control_;
+    std::unordered_map<ClientId, std::string> users_;
 
     aof::Writer* append_only_file_ = nullptr;
 
