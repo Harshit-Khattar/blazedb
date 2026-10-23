@@ -1,5 +1,8 @@
 #include "commands.hpp"
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -9,6 +12,7 @@
 #include <iostream>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -182,6 +186,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "SAVE") {
         return save(arguments);
     }
+    if (name == "BGSAVE") {
+        return bgsave(arguments);
+    }
     if (name == "REPLCONF") {
         return replconf(client, arguments);
     }
@@ -255,6 +262,8 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
 }
 
 std::vector<DeferredReply> CommandExecutor::take_unblocked_replies(Clock::time_point now) {
+    // The server calls this once in each loop iteration, so it is a good place to check.
+    check_background_save();
     std::vector<DeferredReply> replies;
 
     // 1. New list elements: give each one to a waiting client, the longest-waiting first.
@@ -327,6 +336,10 @@ std::optional<CommandHandler::Clock::time_point> CommandExecutor::next_timeout()
         }
     };
     consider(stream_waiters_.next_deadline());
+    // While a BGSAVE runs, wake up regularly to collect the child process when it ends.
+    if (background_save_pid_ > 0) {
+        consider(Clock::now() + std::chrono::milliseconds(100));
+    }
     for (const ReplicaWait& wait : waiting_for_replicas_) {
         consider(wait.deadline);
     }
@@ -762,12 +775,62 @@ std::string CommandExecutor::save(const std::vector<std::string>& arguments) {
     if (arguments.size() != 1) {
         return wrong_number_of_arguments("save");
     }
+    if (background_save_pid_ > 0) {
+        return resp::error("ERR Background save already in progress");
+    }
     try {
         rdb::save_file(config_.rdb_path(), database_);
     } catch (const std::exception& error) {
         return resp::error(std::string("ERR ") + error.what());
     }
     return resp::simple_string("OK");
+}
+
+// BGSAVE
+// Writes the snapshot in a child process, so that the server continues to serve clients.
+std::string CommandExecutor::bgsave(const std::vector<std::string>& arguments) {
+    if (arguments.size() != 1) {
+        return wrong_number_of_arguments("bgsave");
+    }
+    if (background_save_pid_ > 0) {
+        return resp::error("ERR Background save already in progress");
+    }
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        return resp::error(std::string("ERR cannot start a background save: ") + std::strerror(errno));
+    }
+    if (pid == 0) {
+        // The child process: a copy of the server's memory at this moment. The OS shares
+        // the memory pages and copies a page only when the parent changes it
+        // ("copy-on-write"), so the fork is fast even for a large database. The child
+        // only writes the file. _exit() stops it without running the parent's cleanup.
+        try {
+            rdb::save_file(config_.rdb_path(), database_);
+            ::_exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "BGSAVE: " << error.what() << std::endl;
+            ::_exit(1);
+        }
+    }
+
+    background_save_pid_ = pid;
+    std::cout << "BGSAVE: started in process " << pid << std::endl;
+    return resp::simple_string("Background saving started");
+}
+
+void CommandExecutor::check_background_save() {
+    if (background_save_pid_ <= 0) {
+        return;
+    }
+    int status = 0;
+    pid_t finished = ::waitpid(background_save_pid_, &status, WNOHANG);
+    if (finished == 0) {
+        return;  // Still running.
+    }
+    bool succeeded = finished > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    std::cout << "BGSAVE: " << (succeeded ? "done" : "failed") << std::endl;
+    background_save_pid_ = -1;
 }
 
 // INCR key

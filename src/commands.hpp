@@ -88,6 +88,10 @@ private:
     std::string config(const std::vector<std::string>& arguments);
     std::string info(const std::vector<std::string>& arguments);
     std::string save(const std::vector<std::string>& arguments);
+    std::string bgsave(const std::vector<std::string>& arguments);
+
+    // Collects the BGSAVE child process when it has finished, and logs the result.
+    void check_background_save();
     std::string replconf(ClientId client, const std::vector<std::string>& arguments);
     std::string psync(ClientId client, const std::vector<std::string>& arguments);
     std::optional<std::string> wait(ClientId client, const std::vector<std::string>& arguments);
@@ -171,6 +175,9 @@ private:
     std::unordered_map<std::string, std::unordered_set<ClientId>> watchers_;
 
     aof::Writer* append_only_file_ = nullptr;
+
+    // The process id of the running BGSAVE, or -1.
+    int background_save_pid_ = -1;
 
     // A replica: the connection to the master, or -1.
     ClientId master_link_ = -1;
