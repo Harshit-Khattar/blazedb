@@ -26,7 +26,8 @@ public:
 
     // Runs one command for `client`. Returns the RESP reply, or nullopt if the command
     // makes the client wait. A waiting client gets its reply later, from
-    // take_unblocked_replies().
+    // take_unblocked_replies(). An empty reply means "send nothing back" (for example,
+    // for REPLCONF ACK from a replica).
     virtual std::optional<std::string> execute(ClientId client, const std::vector<std::string>& arguments) = 0;
 
     // Returns the replies for waiting clients that can continue now, because their

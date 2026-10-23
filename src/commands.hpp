@@ -77,6 +77,8 @@ private:
     std::string keys(const std::vector<std::string>& arguments);
     std::string config(const std::vector<std::string>& arguments);
     std::string info(const std::vector<std::string>& arguments);
+    std::string replconf(ClientId client, const std::vector<std::string>& arguments);
+    std::string psync(ClientId client, const std::vector<std::string>& arguments);
     std::string incr(const std::vector<std::string>& arguments);
     std::string rpush(const std::vector<std::string>& arguments);
     std::string lrange(const std::vector<std::string>& arguments);

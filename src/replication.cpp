@@ -13,6 +13,7 @@
 
 #include "command_helpers.hpp"
 #include "commands.hpp"
+#include "rdb.hpp"
 #include "resp.hpp"
 
 namespace blazedb {
@@ -166,6 +167,74 @@ MasterLink connect_to_master(const MasterAddress& master, std::uint16_t own_port
 ReplicationState::ReplicationState(std::optional<MasterAddress> master)
     : master_(std::move(master)), replication_id_(random_replication_id()) {}
 
+void ReplicationState::add_replica(ClientId client) {
+    auto port = listening_ports_.find(client);
+    replicas_[client] = Replica{port != listening_ports_.end() ? port->second : ""};
+    listening_ports_.erase(client);
+}
+
+void ReplicationState::record_acknowledgement(ClientId client, long long offset) {
+    if (auto replica = replicas_.find(client); replica != replicas_.end()) {
+        replica->second.acknowledged_offset = offset;
+    }
+}
+
+void ReplicationState::forget_client(ClientId client) {
+    replicas_.erase(client);
+    listening_ports_.erase(client);
+}
+
+// REPLCONF option value [option value ...]
+// A replica sends it during the handshake to describe itself. The master answers OK.
+// After the handshake, a replica sends "REPLCONF ACK <offset>" to report how much of
+// the command stream it has processed. That one never gets a reply.
+std::string CommandExecutor::replconf(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() % 2 == 0) {
+        return resp::error("ERR syntax error");  // The options come in pairs.
+    }
+    if (to_upper(arguments[1]) == "ACK") {
+        if (std::optional<long long> offset = parse_integer(arguments[2])) {
+            replication_.record_acknowledgement(client, *offset);
+        }
+        return "";  // An empty reply: nothing is sent back.
+    }
+    for (std::size_t i = 1; i < arguments.size(); i += 2) {
+        std::string option = to_upper(arguments[i]);
+        const std::string& value = arguments[i + 1];
+        if (option == "LISTENING-PORT") {
+            if (!parse_integer(value)) {
+                return not_an_integer();
+            }
+            replication_.remember_listening_port(client, value);
+        } else if (option != "CAPA") {
+            // "capa" lists features of the replica, for example "psync2". We accept them all.
+            return resp::error("ERR Unrecognized REPLCONF option: " + arguments[i]);
+        }
+    }
+    return resp::simple_string("OK");
+}
+
+// PSYNC replication-id offset
+// The last step of the handshake. BlazeDB keeps no history of old commands, so it
+// always answers with a full copy: FULLRESYNC, and then an RDB snapshot of the data.
+std::string CommandExecutor::psync(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() != 3) {
+        return wrong_number_of_arguments("psync");
+    }
+    if (replication_.is_replica()) {
+        return resp::error("ERR BlazeDB cannot be the master of a replica while it is a replica itself");
+    }
+
+    std::string reply = resp::simple_string("FULLRESYNC " + replication_.replication_id() + " " +
+                                            std::to_string(replication_.offset()));
+    // The snapshot looks like a bulk string, but without the "\r\n" at the end.
+    std::string snapshot = rdb::empty_snapshot();
+    reply += "$" + std::to_string(snapshot.size()) + "\r\n" + snapshot;
+
+    replication_.add_replica(client);
+    return reply;
+}
+
 // INFO [section ...]
 // Returns information about the server as "name:value" lines in one bulk string. Only
 // the "replication" section exists for now.
@@ -189,6 +258,13 @@ std::string CommandExecutor::info(const std::vector<std::string>& arguments) {
         text += "master_host:" + replication_.master()->host + "\r\n";
         text += "master_port:" + std::to_string(replication_.master()->port) + "\r\n";
         text += std::string("master_link_status:") + (replication_.master_link_up() ? "up" : "down") + "\r\n";
+    }
+    if (!replication_.is_replica()) {
+        text += "connected_slaves:" + std::to_string(replication_.replica_count()) + "\r\n";
+        std::size_t index = 0;
+        for (const auto& [replica, details] : replication_.replicas()) {
+            text += "slave" + std::to_string(index++) + ":port=" + details.listening_port + ",state=online\r\n";
+        }
     }
     text += "master_replid:" + replication_.replication_id() + "\r\n";
     text += "master_repl_offset:" + std::to_string(replication_.offset()) + "\r\n";

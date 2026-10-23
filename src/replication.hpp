@@ -6,7 +6,10 @@
 #include "config.hpp"
 
 #include <cstdint>
+#include <map>
+#include <unordered_map>
 
+#include "command_handler.hpp"
 #include "file_descriptor.hpp"
 
 namespace blazedb {
@@ -46,11 +49,35 @@ public:
     // How many bytes of commands this server has sent to its replicas.
     long long offset() const { return offset_; }
 
+    // A master: the replicas that finished the handshake, with the port that each one
+    // gave in REPLCONF listening-port (only for INFO).
+    void add_replica(ClientId client);
+    void remove_replica(ClientId client) { replicas_.erase(client); }
+    bool is_replica_connection(ClientId client) const { return replicas_.contains(client); }
+    std::size_t replica_count() const { return replicas_.size(); }
+
+    // A master: REPLCONF listening-port arrives before PSYNC, so we keep it until then.
+    void remember_listening_port(ClientId client, std::string port) { listening_ports_[client] = std::move(port); }
+    void forget_client(ClientId client);
+
+    struct Replica {
+        std::string listening_port;
+        // The replica's position in the stream of commands, from its last REPLCONF ACK.
+        long long acknowledged_offset = 0;
+    };
+
+    // A master: a replica reported (REPLCONF ACK) that it has processed this many bytes.
+    void record_acknowledgement(ClientId client, long long offset);
+    const std::map<ClientId, Replica>& replicas() const { return replicas_; }
+
 private:
     std::optional<MasterAddress> master_;
     std::string replication_id_;
     long long offset_ = 0;
     bool master_link_up_ = false;
+
+    std::map<ClientId, Replica> replicas_;  // Sorted, so INFO lists them in a fixed order.
+    std::unordered_map<ClientId, std::string> listening_ports_;
 };
 
 }  // namespace blazedb

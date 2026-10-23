@@ -181,6 +181,12 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "INFO") {
         return info(arguments);
     }
+    if (name == "REPLCONF") {
+        return replconf(client, arguments);
+    }
+    if (name == "PSYNC") {
+        return psync(client, arguments);
+    }
     if (name == "INCR") {
         return incr(arguments);
     }
@@ -280,6 +286,7 @@ void CommandExecutor::forget_client(ClientId client) {
     blocked_reads_.erase(client);
     transactions_.erase(client);
     unwatch_all(client);
+    replication_.forget_client(client);
 }
 
 void CommandExecutor::notify_list_push(const std::string& key) {
