@@ -1,6 +1,7 @@
 #include "rdb.hpp"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -8,8 +9,11 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
+#include "command_helpers.hpp"
 #include "files.hpp"
+#include "listpack.hpp"
 
 namespace blazedb::rdb {
 
@@ -22,7 +26,18 @@ constexpr std::uint8_t kOpAuxiliary = 0xFA;   // A metadata field: name and valu
 constexpr std::uint8_t kOpResizeDb = 0xFB;    // Hash table sizes (a hint, we do not need it).
 constexpr std::uint8_t kOpSelectDb = 0xFE;    // The keys that follow are in this database.
 constexpr std::uint8_t kOpEndOfFile = 0xFF;   // The end. An 8-byte CRC-64 checksum follows.
-constexpr std::uint8_t kTypeString = 0x00;    // A key with a string value.
+
+// The value types. Real Redis 8 writes lists and small sorted sets as listpacks (18, 17).
+// BlazeDB writes the simple types (1, 5), which every Redis since 4.0 can load.
+constexpr std::uint8_t kTypeString = 0;           // One string.
+constexpr std::uint8_t kTypeList = 1;             // Length, then each element.
+constexpr std::uint8_t kTypeSortedSet = 5;        // Size, then each member and its score.
+constexpr std::uint8_t kTypeSortedSetListpack = 17;  // One listpack: member, score, member, ...
+constexpr std::uint8_t kTypeListQuicklist = 18;   // Nodes. Each node is a listpack or one element.
+
+// The kinds of quicklist node.
+constexpr std::uint64_t kNodePlain = 1;   // The node is one big element.
+constexpr std::uint64_t kNodePacked = 2;  // The node is a listpack of elements.
 
 // CRC-64 with the "Jones" polynomial, the checksum that Redis writes at the end of an RDB
 // file. A table of 256 values lets us process one byte in each step.
@@ -232,6 +247,94 @@ void read_header(Reader& reader) {
     }
 }
 
+double read_binary_double(Reader& reader) {
+    return std::bit_cast<double>(reader.read_little_endian(8));
+}
+
+List read_list(Reader& reader) {
+    List list;
+    std::uint64_t length = reader.read_length();
+    for (std::uint64_t i = 0; i < length; ++i) {
+        list.push_back(reader.read_string());
+    }
+    return list;
+}
+
+List read_quicklist(Reader& reader) {
+    List list;
+    std::uint64_t node_count = reader.read_length();
+    for (std::uint64_t i = 0; i < node_count; ++i) {
+        std::uint64_t kind = reader.read_length();
+        std::string node = reader.read_string();
+        if (kind == kNodePlain) {
+            list.push_back(std::move(node));
+        } else if (kind == kNodePacked) {
+            for (std::string& element : listpack::decode(node)) {
+                list.push_back(std::move(element));
+            }
+        } else {
+            fail("unknown quicklist node kind " + std::to_string(kind));
+        }
+    }
+    return list;
+}
+
+SortedSet read_sorted_set(Reader& reader) {
+    SortedSet set;
+    std::uint64_t size = reader.read_length();
+    for (std::uint64_t i = 0; i < size; ++i) {
+        std::string member = reader.read_string();
+        set.add(member, read_binary_double(reader));
+    }
+    return set;
+}
+
+SortedSet read_sorted_set_listpack(Reader& reader) {
+    std::vector<std::string> elements = listpack::decode(reader.read_string());
+    if (elements.size() % 2 != 0) {
+        fail("a sorted set listpack has a member without a score");
+    }
+    SortedSet set;
+    for (std::size_t i = 0; i < elements.size(); i += 2) {
+        std::optional<double> score = parse_double(elements[i + 1]);
+        if (!score) {
+            fail("a sorted set score is not a number");
+        }
+        set.add(elements[i], *score);
+    }
+    return set;
+}
+
+// Reads the value of a key of type `type`.
+Value read_value(Reader& reader, std::uint8_t type) {
+    switch (type) {
+        case kTypeString:
+            return reader.read_string();
+        case kTypeList:
+            return read_list(reader);
+        case kTypeListQuicklist:
+            return read_quicklist(reader);
+        case kTypeSortedSet:
+            return read_sorted_set(reader);
+        case kTypeSortedSetListpack:
+            return read_sorted_set_listpack(reader);
+        default:
+            fail("value type or item " + std::to_string(type) + " is not supported");
+    }
+}
+
+// An empty list or sorted set cannot exist: the last removal also removes the key.
+// (An empty string or an empty stream is a valid value.)
+bool is_empty_collection(const Value& value) {
+    if (const auto* list = std::get_if<List>(&value)) {
+        return list->empty();
+    }
+    if (const auto* set = std::get_if<SortedSet>(&value)) {
+        return set->empty();
+    }
+    return false;
+}
+
 }  // namespace
 
 void load(std::string_view data, Database& database) {
@@ -275,11 +378,13 @@ void load(std::string_view data, Database& database) {
                 }
                 return;
             }
-            case kTypeString: {
+            default: {
+                // Any other byte is the value type of a key.
                 std::string key = reader.read_string();
-                std::string value = reader.read_string();
+                Value value = read_value(reader, op);
                 std::optional<std::uint64_t> expiry = std::exchange(expires_at_unix_ms, std::nullopt);
-                if (current_database != 0) {
+                // Like Redis, skip an empty list or sorted set.
+                if (current_database != 0 || is_empty_collection(value)) {
                     break;
                 }
                 if (!expiry) {
@@ -294,8 +399,6 @@ void load(std::string_view data, Database& database) {
                 }
                 break;
             }
-            default:
-                fail("value type or item " + std::to_string(op) + " is not supported");
         }
     }
 }
@@ -351,6 +454,25 @@ void write_value(Writer& writer, const std::string& key, const Value& value) {
         writer.byte(kTypeString);
         writer.string(key);
         writer.string(*text);
+        return;
+    }
+    if (const auto* list = std::get_if<List>(&value)) {
+        writer.byte(kTypeList);
+        writer.string(key);
+        writer.length(list->size());
+        for (const std::string& element : *list) {
+            writer.string(element);
+        }
+        return;
+    }
+    if (const auto* set = std::get_if<SortedSet>(&value)) {
+        writer.byte(kTypeSortedSet);
+        writer.string(key);
+        writer.length(set->size());
+        for (const auto& [member, score] : set->range_by_rank(0, set->size() - 1)) {
+            writer.string(member);
+            writer.little_endian(std::bit_cast<std::uint64_t>(score), 8);
+        }
         return;
     }
     fail("cannot save the type of key '" + key + "' yet");
