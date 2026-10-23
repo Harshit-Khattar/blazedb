@@ -1,11 +1,13 @@
 #include "rdb.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -35,6 +37,11 @@ constexpr std::uint8_t kTypeList = 1;             // Length, then each element.
 constexpr std::uint8_t kTypeSortedSet = 5;        // Size, then each member and its score.
 constexpr std::uint8_t kTypeSortedSetListpack = 17;  // One listpack: member, score, member, ...
 constexpr std::uint8_t kTypeListQuicklist = 18;   // Nodes. Each node is a listpack or one element.
+constexpr std::uint8_t kTypeStream = 15;          // Listpack nodes of entries, then the last ID.
+constexpr std::uint8_t kTypeStream2 = 19;         // Type 15 with more ID information (Redis 7).
+constexpr std::uint8_t kTypeStream3 = 21;         // Type 19 with more consumer group data.
+constexpr std::uint8_t kTypeStream4 = 26;         // Type 21 with idempotent producers (Redis 8).
+constexpr std::uint8_t kTypeStream5 = 27;         // Type 26 with consumer group NACKs (Redis 8).
 
 // The kinds of quicklist node.
 constexpr std::uint64_t kNodePlain = 1;   // The node is one big element.
@@ -311,6 +318,145 @@ SortedSet read_sorted_set_listpack(Reader& reader) {
     return set;
 }
 
+// A stream is stored as nodes. Each node is a listpack of up to 100 entries, and the
+// "master ID" of the node (the ID of its first entry) is the node's name: 16 bytes,
+// milliseconds and sequence, big-endian. Inside the listpack:
+//
+//   master entry:  [count] [deleted] [field count] [field 1] ... [field N] [0]
+//   each entry:    [flags] [ms - master ms] [seq - master seq]
+//                  [field count] [field] [value] ...    or only the values, with the
+//                                                       SAMEFIELDS flag (same fields as
+//                                                       the master entry)
+//                  [element count of this entry]
+//
+// IDs are stored as differences from the master ID, so that they are small numbers.
+constexpr std::int64_t kEntryDeleted = 1;
+constexpr std::int64_t kEntrySameFields = 2;
+constexpr std::size_t kStreamNodeMaxEntries = 100;  // The Redis default (stream-node-max-entries).
+
+// Walks the elements of one stream node.
+class NodeElements {
+public:
+    explicit NodeElements(std::vector<std::string> elements) : elements_(std::move(elements)) {}
+
+    bool done() const { return next_ == elements_.size(); }
+
+    std::string& text() {
+        if (done()) {
+            fail("a stream node ends too early");
+        }
+        return elements_[next_++];
+    }
+
+    std::int64_t number() {
+        std::optional<long long> value = parse_integer(text());
+        if (!value) {
+            fail("a stream node has text where a number must be");
+        }
+        return *value;
+    }
+
+private:
+    std::vector<std::string> elements_;
+    std::size_t next_ = 0;
+};
+
+StreamId read_master_id(Reader& reader) {
+    std::string key = reader.read_string();
+    if (key.size() != 16) {
+        fail("a stream node name is not 16 bytes");
+    }
+    Reader id_reader(key);
+    StreamId id;
+    id.milliseconds = id_reader.read_big_endian(8);
+    id.sequence = id_reader.read_big_endian(8);
+    return id;
+}
+
+void read_stream_node(Reader& reader, Stream& stream) {
+    StreamId master_id = read_master_id(reader);
+    NodeElements node(listpack::decode(reader.read_string()));
+
+    node.number();  // The count of live entries.
+    node.number();  // The count of deleted entries.
+    std::int64_t master_field_count = node.number();
+    std::vector<std::string> master_fields;
+    for (std::int64_t i = 0; i < master_field_count; ++i) {
+        master_fields.push_back(node.text());
+    }
+    if (node.number() != 0) {
+        fail("the master entry of a stream node does not end with 0");
+    }
+
+    while (!node.done()) {
+        std::int64_t flags = node.number();
+        StreamEntry entry;
+        // Unsigned addition: a difference can wrap around, as in Redis.
+        entry.id.milliseconds = master_id.milliseconds + static_cast<std::uint64_t>(node.number());
+        entry.id.sequence = master_id.sequence + static_cast<std::uint64_t>(node.number());
+        if (flags & kEntrySameFields) {
+            for (const std::string& field : master_fields) {
+                entry.fields.emplace_back(field, std::move(node.text()));
+            }
+        } else {
+            std::int64_t field_count = node.number();
+            for (std::int64_t i = 0; i < field_count; ++i) {
+                std::string field = std::move(node.text());
+                entry.fields.emplace_back(std::move(field), std::move(node.text()));
+            }
+        }
+        node.number();  // The element count, for readers that walk from the end.
+
+        if (flags & kEntryDeleted) {
+            continue;  // XDEL marks an entry as deleted. It stays in the node.
+        }
+        // Stream commands use binary search, so the entries must be in ID order.
+        if (!stream.entries.empty() && entry.id <= stream.entries.back().id) {
+            fail("the entries of a stream are not in ID order");
+        }
+        stream.entries.push_back(std::move(entry));
+    }
+}
+
+Stream read_stream(Reader& reader, std::uint8_t type) {
+    Stream stream;
+    std::uint64_t node_count = reader.read_length();
+    for (std::uint64_t i = 0; i < node_count; ++i) {
+        read_stream_node(reader, stream);
+    }
+
+    std::uint64_t length = reader.read_length();
+    stream.last_id.milliseconds = reader.read_length();
+    stream.last_id.sequence = reader.read_length();
+    if (type != kTypeStream) {
+        reader.read_length();  // The first ID: milliseconds.
+        reader.read_length();  // The first ID: sequence.
+        reader.read_length();  // The largest deleted ID: milliseconds.
+        reader.read_length();  // The largest deleted ID: sequence.
+        reader.read_length();  // How many entries were ever added.
+    }
+    if (length != stream.entries.size()) {
+        fail("a stream has a different number of entries than its length says");
+    }
+    if (!stream.entries.empty() && stream.entries.back().id > stream.last_id) {
+        fail("a stream entry has an ID after the last ID of the stream");
+    }
+    if (reader.read_length() != 0) {
+        fail("stream consumer groups are not supported");
+    }
+    if (type == kTypeStream4 || type == kTypeStream5) {
+        // Settings and data of XADD IDMP, which BlazeDB does not have.
+        reader.read_length();  // How long a producer's message IDs are kept (seconds).
+        reader.read_length();  // How many message IDs are kept for each producer.
+        if (reader.read_length() != 0) {
+            fail("stream idempotent producers are not supported");
+        }
+        reader.read_length();  // How many message IDs were ever added.
+        reader.read_length();  // How many duplicates were found.
+    }
+    return stream;
+}
+
 // Reads the value of a key of type `type`.
 Value read_value(Reader& reader, std::uint8_t type) {
     switch (type) {
@@ -324,6 +470,12 @@ Value read_value(Reader& reader, std::uint8_t type) {
             return read_sorted_set(reader);
         case kTypeSortedSetListpack:
             return read_sorted_set_listpack(reader);
+        case kTypeStream:
+        case kTypeStream2:
+        case kTypeStream3:
+        case kTypeStream4:
+        case kTypeStream5:
+            return read_stream(reader, type);
         default:
             fail("value type or item " + std::to_string(type) + " is not supported");
     }
@@ -455,6 +607,62 @@ private:
     std::string bytes_;
 };
 
+// The listpack of one node: `entries` with the first one as the master entry.
+std::string stream_node(std::span<const StreamEntry> entries) {
+    const StreamId& master_id = entries.front().id;
+    const StreamFields& master_fields = entries.front().fields;
+
+    listpack::Builder node;
+    node.add(static_cast<std::int64_t>(entries.size()));
+    node.add(std::int64_t{0});  // No deleted entries.
+    node.add(static_cast<std::int64_t>(master_fields.size()));
+    for (const auto& [field, value] : master_fields) {
+        node.add(field);
+    }
+    node.add(std::int64_t{0});
+
+    for (const StreamEntry& entry : entries) {
+        bool same_fields = std::ranges::equal(entry.fields, master_fields,
+                                              [](const auto& a, const auto& b) { return a.first == b.first; });
+        node.add(same_fields ? kEntrySameFields : std::int64_t{0});
+        node.add(static_cast<std::int64_t>(entry.id.milliseconds - master_id.milliseconds));
+        node.add(static_cast<std::int64_t>(entry.id.sequence - master_id.sequence));
+        if (same_fields) {
+            for (const auto& [field, value] : entry.fields) {
+                node.add(value);
+            }
+        } else {
+            node.add(static_cast<std::int64_t>(entry.fields.size()));
+            for (const auto& [field, value] : entry.fields) {
+                node.add(field);
+                node.add(value);
+            }
+        }
+        // The elements of this entry: flags, two ID parts, and the fields and values.
+        std::size_t element_count = same_fields ? 3 + entry.fields.size() : 4 + 2 * entry.fields.size();
+        node.add(static_cast<std::int64_t>(element_count));
+    }
+    return node.finish();
+}
+
+void write_stream(Writer& writer, const Stream& stream) {
+    std::span<const StreamEntry> entries = stream.entries;
+    std::size_t node_count = (entries.size() + kStreamNodeMaxEntries - 1) / kStreamNodeMaxEntries;
+    writer.length(node_count);
+    for (std::size_t start = 0; start < entries.size(); start += kStreamNodeMaxEntries) {
+        std::span<const StreamEntry> chunk = entries.subspan(start, std::min(kStreamNodeMaxEntries, entries.size() - start));
+        Writer name;
+        name.big_endian(chunk.front().id.milliseconds, 8);
+        name.big_endian(chunk.front().id.sequence, 8);
+        writer.string(name.bytes());
+        writer.string(stream_node(chunk));
+    }
+    writer.length(entries.size());
+    writer.length(stream.last_id.milliseconds);
+    writer.length(stream.last_id.sequence);
+    writer.length(0);  // No consumer groups.
+}
+
 void write_value(Writer& writer, const std::string& key, const Value& value) {
     if (const auto* text = std::get_if<std::string>(&value)) {
         writer.byte(kTypeString);
@@ -481,7 +689,9 @@ void write_value(Writer& writer, const std::string& key, const Value& value) {
         }
         return;
     }
-    fail("cannot save the type of key '" + key + "' yet");
+    writer.byte(kTypeStream);
+    writer.string(key);
+    write_stream(writer, std::get<Stream>(value));
 }
 
 }  // namespace

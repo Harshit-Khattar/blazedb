@@ -19,7 +19,6 @@ void load_file(const std::filesystem::path& path, Database& database);
 void load(std::string_view data, Database& database);
 
 // A snapshot of all the data in the database, as an RDB file in memory.
-// Throws std::runtime_error for a value type that BlazeDB cannot write yet.
 std::string snapshot(const Database& database);
 
 // Writes a snapshot to `path`. It writes a temporary file first, syncs it to the disk and
