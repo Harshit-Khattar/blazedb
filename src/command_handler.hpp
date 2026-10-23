@@ -47,6 +47,9 @@ public:
     // A replica uses it to know its position in the master's stream.
     virtual void count_processed_bytes(ClientId client, std::size_t bytes) = 0;
 
+    // A new client connected.
+    virtual void add_client(ClientId client) = 0;
+
     // The client disconnected. If it waits, it must stop waiting, so that no element
     // is given to a client that is not there.
     virtual void forget_client(ClientId client) = 0;

@@ -38,6 +38,7 @@ public:
     // reply, except REPLCONF GETACK.
     void set_master_link(ClientId client) { master_link_ = client; }
     std::optional<Clock::time_point> next_timeout() const override;
+    void add_client(ClientId client) override;
     void forget_client(ClientId client) override;
 
 private:
@@ -117,6 +118,7 @@ private:
     std::string zscore(const std::vector<std::string>& arguments);
     std::string zrem(const std::vector<std::string>& arguments);
     std::string acl(ClientId client, const std::vector<std::string>& arguments);
+    std::string auth(ClientId client, const std::vector<std::string>& arguments);
     std::string geoadd(const std::vector<std::string>& arguments);
     std::string geopos(const std::vector<std::string>& arguments);
     std::string geodist(const std::vector<std::string>& arguments);

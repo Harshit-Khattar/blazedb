@@ -98,6 +98,12 @@ CommandExecutor::CommandExecutor(Database& database, const Config& config)
 std::optional<std::string> CommandExecutor::execute(ClientId client, const std::vector<std::string>& arguments) {
     // Command names are case-insensitive: PING, ping and PiNg are the same command.
     std::string name = to_upper(arguments.front());
+
+    // A client that is not logged in can only log in. The master's link is trusted:
+    // this server opened it.
+    if (!users_.contains(client) && client != master_link_ && name != "AUTH") {
+        return resp::error("NOAUTH Authentication required.");
+    }
     std::optional<std::string> reply = queue_or_run(client, name, arguments);
 
     // A replica never answers its master, whatever the reply is (also QUEUED or an
@@ -158,6 +164,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     }
     if (name == "UNWATCH") {
         return unwatch(client, arguments);
+    }
+    if (name == "AUTH") {
+        return auth(client, arguments);
     }
     if (name == "ACL") {
         return acl(client, arguments);
@@ -347,6 +356,16 @@ std::optional<CommandHandler::Clock::time_point> CommandExecutor::next_timeout()
         consider(wait.deadline);
     }
     return earliest;
+}
+
+void CommandExecutor::add_client(ClientId client) {
+    // Like Redis, a new connection is logged in as "default" while that user has no
+    // password. A connection that is already logged in stays logged in when a password
+    // is set later.
+    const AccessControl::User* user = access_control_.find_user(AccessControl::kDefaultUser);
+    if (user != nullptr && user->nopass) {
+        users_[client] = std::string(AccessControl::kDefaultUser);
+    }
 }
 
 void CommandExecutor::forget_client(ClientId client) {

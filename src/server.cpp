@@ -183,6 +183,7 @@ void Server::accept_client() {
 
     int client_fd = socket.get();
     clients_.emplace(client_fd, Client{Connection(std::move(socket)), resp::CommandParser()});
+    commands_.add_client(client_fd);
     std::cout << "Client connected (fd " << client_fd << ")" << std::endl;
 }
 
