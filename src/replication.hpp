@@ -76,6 +76,9 @@ public:
 
     // A master: a replica reported (REPLCONF ACK) that it has processed this many bytes.
     void record_acknowledgement(ClientId client, long long offset);
+
+    // A master: how many replicas have confirmed that they processed `offset` bytes.
+    std::size_t replicas_at(long long offset) const;
     const std::map<ClientId, Replica>& replicas() const { return replicas_; }
 
 private:

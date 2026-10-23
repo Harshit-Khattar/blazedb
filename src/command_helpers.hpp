@@ -20,4 +20,9 @@ std::string wrong_number_of_arguments(std::string_view command);
 std::string wrong_type();
 std::string not_an_integer();
 
+// Parses a timeout in milliseconds (XREAD BLOCK, WAIT), for example "0" or "1000".
+// 0 means "wait forever". On success, writes the time into `milliseconds` and returns
+// nullopt. On failure, returns the error reply.
+std::optional<std::string> parse_block_timeout(const std::string& text, long long& milliseconds);
+
 }  // namespace blazedb

@@ -89,6 +89,13 @@ private:
     std::string info(const std::vector<std::string>& arguments);
     std::string replconf(ClientId client, const std::vector<std::string>& arguments);
     std::string psync(ClientId client, const std::vector<std::string>& arguments);
+    std::optional<std::string> wait(ClientId client, const std::vector<std::string>& arguments);
+
+    // A master: sends bytes to every replica, and counts them in the offset.
+    void send_to_replicas(const std::string& bytes);
+
+    // The WAIT clients that can stop waiting now: enough confirmations, or a timeout.
+    void take_finished_waits(Clock::time_point now, std::vector<DeferredReply>& replies);
     std::string incr(const std::vector<std::string>& arguments);
     std::string rpush(const std::vector<std::string>& arguments);
     std::string lrange(const std::vector<std::string>& arguments);
@@ -158,6 +165,16 @@ private:
     ClientId master_link_ = -1;
     // A master: the stream of changes for the replicas, until the server sends it.
     std::vector<DeferredReply> outgoing_;
+
+    // A master: the clients that wait in WAIT.
+    struct ReplicaWait {
+        ClientId client;
+        long long target_offset;  // The master's offset when WAIT started.
+        long long needed;         // How many replicas must confirm it.
+        std::optional<Clock::time_point> deadline;
+    };
+    std::vector<ReplicaWait> waiting_for_replicas_;
+    long long last_getack_offset_ = -1;  // The offset of the last GETACK that we sent.
     std::vector<std::vector<std::string>> propagated_;
 
     // Keys that got new elements or entries while clients wait for them.

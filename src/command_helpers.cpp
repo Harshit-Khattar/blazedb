@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <system_error>
 
 #include "resp.hpp"
@@ -40,6 +41,26 @@ std::string wrong_type() {
 
 std::string not_an_integer() {
     return resp::error("ERR value is not an integer or out of range");
+}
+
+// The longest timeout. steady_clock keeps nanoseconds in 64 bits, so we refuse times
+// that could overflow it.
+constexpr long long kMaxTimeoutMilliseconds =
+    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max()).count() / 2;
+
+std::optional<std::string> parse_block_timeout(const std::string& text, long long& milliseconds) {
+    std::optional<long long> value = parse_integer(text);
+    if (!value) {
+        return resp::error("ERR timeout is not an integer or out of range");
+    }
+    if (*value < 0) {
+        return resp::error("ERR timeout is negative");
+    }
+    if (*value > kMaxTimeoutMilliseconds) {
+        return resp::error("ERR timeout is out of range");
+    }
+    milliseconds = *value;
+    return std::nullopt;
 }
 
 }  // namespace blazedb

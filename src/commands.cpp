@@ -69,24 +69,6 @@ std::optional<std::string> parse_timeout(const std::string& text, double& second
     return std::nullopt;
 }
 
-// Parses an XREAD BLOCK timeout in milliseconds, for example "0" or "1000". 0 means
-// "wait forever". On success, writes the time into `milliseconds` and returns nullopt.
-// On failure, returns the error reply.
-std::optional<std::string> parse_block_timeout(const std::string& text, long long& milliseconds) {
-    std::optional<long long> value = parse_integer(text);
-    if (!value) {
-        return resp::error("ERR timeout is not an integer or out of range");
-    }
-    if (*value < 0) {
-        return resp::error("ERR timeout is negative");
-    }
-    if (*value > kMaxExpireMilliseconds) {
-        return resp::error("ERR timeout is out of range");
-    }
-    milliseconds = *value;
-    return std::nullopt;
-}
-
 // Encodes stream entries for XRANGE and XREAD. Each entry is an array of two items:
 // the ID, and an array of all fields and values: [id, [field, value, field, value ...]].
 std::string encode_stream_entries(std::span<const StreamEntry> entries) {
@@ -202,6 +184,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "PSYNC") {
         return psync(client, arguments);
     }
+    if (name == "WAIT") {
+        return wait(client, arguments);
+    }
     if (name == "INCR") {
         return incr(arguments);
     }
@@ -282,17 +267,36 @@ std::vector<DeferredReply> CommandExecutor::take_unblocked_replies(Clock::time_p
         replies.push_back({client, resp::null_array()});
     }
 
+    take_finished_waits(now, replies);
     flush_propagated();
     return replies;
 }
 
+void CommandExecutor::take_finished_waits(Clock::time_point now, std::vector<DeferredReply>& replies) {
+    std::erase_if(waiting_for_replicas_, [&](const ReplicaWait& wait) {
+        std::size_t confirmed = replication_.replicas_at(wait.target_offset);
+        bool enough = static_cast<long long>(confirmed) >= wait.needed;
+        bool timed_out = wait.deadline && now >= *wait.deadline;
+        if (enough || timed_out) {
+            replies.push_back({wait.client, resp::integer(static_cast<long long>(confirmed))});
+            return true;
+        }
+        return false;
+    });
+}
+
 std::optional<CommandHandler::Clock::time_point> CommandExecutor::next_timeout() const {
-    std::optional<Clock::time_point> list_deadline = list_waiters_.next_deadline();
-    std::optional<Clock::time_point> stream_deadline = stream_waiters_.next_deadline();
-    if (list_deadline && stream_deadline) {
-        return std::min(*list_deadline, *stream_deadline);
+    std::optional<Clock::time_point> earliest = list_waiters_.next_deadline();
+    auto consider = [&earliest](std::optional<Clock::time_point> deadline) {
+        if (deadline && (!earliest || *deadline < *earliest)) {
+            earliest = deadline;
+        }
+    };
+    consider(stream_waiters_.next_deadline());
+    for (const ReplicaWait& wait : waiting_for_replicas_) {
+        consider(wait.deadline);
     }
-    return list_deadline ? list_deadline : stream_deadline;
+    return earliest;
 }
 
 void CommandExecutor::forget_client(ClientId client) {
@@ -302,6 +306,7 @@ void CommandExecutor::forget_client(ClientId client) {
     transactions_.erase(client);
     unwatch_all(client);
     replication_.forget_client(client);
+    std::erase_if(waiting_for_replicas_, [client](const ReplicaWait& wait) { return wait.client == client; });
     if (client == master_link_) {
         master_link_ = -1;
         replication_.set_master_link_up(false);
@@ -388,7 +393,15 @@ std::string CommandExecutor::exec(ClientId client, const std::vector<std::string
     std::size_t first_propagated = propagated_.size();
     std::string reply = resp::array_header(queued.size());
     for (const std::vector<std::string>& command : queued) {
-        std::optional<std::string> result = run_command(client, to_upper(command.front()), command);
+        std::string command_name = to_upper(command.front());
+        std::optional<std::string> result = run_command(client, command_name, command);
+        if (!result && command_name == "WAIT") {
+            // WAIT cannot wait inside a transaction either. Like Redis, it replies at once
+            // with the number of replicas that have confirmed so far.
+            ReplicaWait wait = waiting_for_replicas_.back();
+            waiting_for_replicas_.pop_back();
+            result = resp::integer(static_cast<long long>(replication_.replicas_at(wait.target_offset)));
+        }
         if (!result) {
             // A blocking command (BLPOP, XREAD BLOCK) cannot wait inside a transaction,
             // because the other commands would wait too. Like Redis, it replies nil at once.
@@ -470,10 +483,7 @@ void CommandExecutor::flush_propagated() {
         for (const std::vector<std::string>& command : propagated_) {
             stream += resp::array(command);
         }
-        for (const auto& [replica, details] : replication_.replicas()) {
-            outgoing_.push_back({replica, stream});
-        }
-        replication_.add_to_offset(static_cast<long long>(stream.size()));
+        send_to_replicas(stream);
     }
     propagated_.clear();
 }

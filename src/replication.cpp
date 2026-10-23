@@ -204,6 +204,16 @@ void ReplicationState::record_acknowledgement(ClientId client, long long offset)
     }
 }
 
+std::size_t ReplicationState::replicas_at(long long offset) const {
+    std::size_t count = 0;
+    for (const auto& [client, replica] : replicas_) {
+        if (replica.acknowledged_offset >= offset) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 void ReplicationState::forget_client(ClientId client) {
     replicas_.erase(client);
     listening_ports_.erase(client);
@@ -305,6 +315,59 @@ std::string CommandExecutor::info(const std::vector<std::string>& arguments) {
     text += "master_replid:" + replication_.replication_id() + "\r\n";
     text += "master_repl_offset:" + std::to_string(replication_.offset()) + "\r\n";
     return resp::bulk_string(text);
+}
+
+// WAIT numreplicas timeout
+// Waits until at least `numreplicas` replicas have processed every write that the master
+// sent so far, or until `timeout` milliseconds have passed (0 = no limit). Replies with
+// the number of replicas that confirmed. A client uses it to know that a write is
+// stored on more than one server.
+std::optional<std::string> CommandExecutor::wait(ClientId client, const std::vector<std::string>& arguments) {
+    if (arguments.size() != 3) {
+        return wrong_number_of_arguments("wait");
+    }
+    if (replication_.is_replica()) {
+        return resp::error(
+            "ERR WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is "
+            "configured to be writable (which is not the default) writes to replicas are just local and are not "
+            "propagated.");
+    }
+    std::optional<long long> needed = parse_integer(arguments[1]);
+    if (!needed) {
+        return not_an_integer();
+    }
+    long long timeout_ms = 0;
+    if (std::optional<std::string> error = parse_block_timeout(arguments[2], timeout_ms)) {
+        return error;
+    }
+
+    // Every write until now is before this offset.
+    long long target = replication_.offset();
+    std::size_t confirmed = replication_.replicas_at(target);
+    if (static_cast<long long>(confirmed) >= *needed) {
+        return resp::integer(static_cast<long long>(confirmed));
+    }
+
+    // Not enough confirmations yet: ask the replicas for their position, and wait.
+    // Only one GETACK for each offset, also when many clients wait.
+    if (replication_.replica_count() > 0 && last_getack_offset_ != target) {
+        last_getack_offset_ = target;
+        send_to_replicas(resp::array(std::vector<std::string>{"REPLCONF", "GETACK", "*"}));
+    }
+    std::optional<Clock::time_point> deadline;
+    if (timeout_ms > 0) {
+        deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    }
+    waiting_for_replicas_.push_back({client, target, *needed, deadline});
+    return std::nullopt;
+}
+
+void CommandExecutor::send_to_replicas(const std::string& bytes) {
+    for (const auto& [replica, details] : replication_.replicas()) {
+        outgoing_.push_back({replica, bytes});
+    }
+    // The replicas count these bytes too, so the master's offset must count them.
+    replication_.add_to_offset(static_cast<long long>(bytes.size()));
 }
 
 }  // namespace blazedb
