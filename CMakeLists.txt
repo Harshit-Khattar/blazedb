@@ -33,6 +33,7 @@ add_executable(blazedb
     src/replication.cpp
     src/resp.cpp
     src/server.cpp
+    src/sha256.cpp
     src/sorted_set.cpp
     src/stream.cpp
 )
