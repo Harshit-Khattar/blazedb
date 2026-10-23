@@ -117,6 +117,12 @@ std::string read_element(Cursor& cursor, std::uint8_t first) {
     }
 }
 
+void append_little_endian(std::string& out, std::uint64_t value, std::size_t byte_count) {
+    for (std::size_t i = 0; i < byte_count; ++i) {
+        out += static_cast<char>((value >> (8 * i)) & 0xFF);
+    }
+}
+
 }  // namespace
 
 std::vector<std::string> decode(std::string_view bytes) {
@@ -140,6 +146,72 @@ std::vector<std::string> decode(std::string_view bytes) {
         fail("bytes after the end marker");
     }
     return elements;
+}
+
+void Builder::add(std::string_view text) {
+    std::size_t start = elements_.size();
+    if (text.size() < 64) {
+        elements_ += static_cast<char>(0x80 | text.size());
+    } else if (text.size() < 4096) {
+        elements_ += static_cast<char>(0xE0 | (text.size() >> 8));
+        elements_ += static_cast<char>(text.size() & 0xFF);
+    } else {
+        elements_ += static_cast<char>(0xF0);
+        append_little_endian(elements_, text.size(), 4);
+    }
+    elements_ += text;
+    add_backlen(elements_.size() - start);
+}
+
+void Builder::add(std::int64_t number) {
+    std::size_t start = elements_.size();
+    auto bits = static_cast<std::uint64_t>(number);  // Two's complement: the low bits are enough.
+    if (number >= 0 && number <= 127) {
+        elements_ += static_cast<char>(number);
+    } else if (number >= -4096 && number <= 4095) {
+        elements_ += static_cast<char>(0xC0 | ((bits >> 8) & 0x1F));
+        elements_ += static_cast<char>(bits & 0xFF);
+    } else if (number >= INT16_MIN && number <= INT16_MAX) {
+        elements_ += static_cast<char>(0xF1);
+        append_little_endian(elements_, bits, 2);
+    } else if (number >= -(1 << 23) && number < (1 << 23)) {
+        elements_ += static_cast<char>(0xF2);
+        append_little_endian(elements_, bits, 3);
+    } else if (number >= INT32_MIN && number <= INT32_MAX) {
+        elements_ += static_cast<char>(0xF3);
+        append_little_endian(elements_, bits, 4);
+    } else {
+        elements_ += static_cast<char>(0xF4);
+        append_little_endian(elements_, bits, 8);
+    }
+    add_backlen(elements_.size() - start);
+}
+
+// The backlen holds the element size in 7-bit groups, the highest group first. Every byte
+// after the first has its top bit set, so that a reader that comes from the end can
+// find where the backlen starts.
+void Builder::add_backlen(std::size_t element_size) {
+    std::size_t byte_count = backlen_size(element_size);
+    for (std::size_t i = 0; i < byte_count; ++i) {
+        auto group = static_cast<std::uint8_t>((element_size >> (7 * (byte_count - 1 - i))) & 0x7F);
+        elements_ += static_cast<char>(i == 0 ? group : group | 0x80);
+    }
+    ++count_;
+}
+
+std::string Builder::finish() const {
+    std::size_t total = kHeaderSize + elements_.size() + 1;
+    if (total > UINT32_MAX) {
+        fail("too large");
+    }
+    std::string bytes;
+    bytes.reserve(total);
+    append_little_endian(bytes, total, 4);
+    // 65535 means "too many to count here": a reader must count them itself.
+    append_little_endian(bytes, count_ < 65535 ? count_ : 65535, 2);
+    bytes += elements_;
+    bytes += static_cast<char>(kEnd);
+    return bytes;
 }
 
 }  // namespace blazedb::listpack

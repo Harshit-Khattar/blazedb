@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,5 +20,28 @@ namespace blazedb::listpack {
 // Returns the elements of a listpack, in order. Numbers come back as decimal text,
 // for example "-15". Throws std::runtime_error if the bytes are not a valid listpack.
 std::vector<std::string> decode(std::string_view bytes);
+
+// Builds a listpack, one element at a time.
+class Builder {
+public:
+    // Adds a string element.
+    void add(std::string_view text);
+
+    // Adds a number element, in the smallest encoding that holds it.
+    void add(std::int64_t number);
+
+    // The number of bytes of the elements so far.
+    std::size_t size() const { return elements_.size(); }
+
+    // Returns the complete listpack: header, elements and end marker.
+    // Throws std::runtime_error if it is larger than 4 GB (the header cannot say it).
+    std::string finish() const;
+
+private:
+    void add_backlen(std::size_t element_size);
+
+    std::string elements_;
+    std::size_t count_ = 0;
+};
 
 }  // namespace blazedb::listpack
