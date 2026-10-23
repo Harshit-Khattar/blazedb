@@ -1,21 +1,15 @@
 #include "rdb.hpp"
 
-#include <fcntl.h>
-#include <unistd.h>
-
-#include <cerrno>
-#include <cstring>
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
+
+#include "files.hpp"
 
 namespace blazedb::rdb {
 
@@ -342,40 +336,7 @@ std::string snapshot(const Database& database) {
 }
 
 void save_file(const std::filesystem::path& path, const Database& database) {
-    std::string data = snapshot(database);
-
-    std::filesystem::path temporary = path;
-    temporary += ".tmp-" + std::to_string(::getpid());
-    int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) {
-        fail("cannot create " + temporary.string() + ": " + std::strerror(errno));
-    }
-    std::string_view rest = data;
-    while (!rest.empty()) {
-        ssize_t written = ::write(fd, rest.data(), rest.size());
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-        if (written < 0) {
-            int error = errno;
-            ::close(fd);
-            ::unlink(temporary.c_str());
-            fail("cannot write " + temporary.string() + ": " + std::strerror(error));
-        }
-        rest.remove_prefix(static_cast<std::size_t>(written));
-    }
-    // The data must be on the disk before the rename makes it the real file.
-#ifdef __APPLE__
-    bool synced = ::fcntl(fd, F_FULLFSYNC) == 0;
-#else
-    bool synced = ::fsync(fd) == 0;
-#endif
-    ::close(fd);
-    if (!synced) {
-        ::unlink(temporary.c_str());
-        fail("cannot sync " + temporary.string());
-    }
-    std::filesystem::rename(temporary, path);  // Atomic: the old file or the new one, never half.
+    files::write_atomically(path, snapshot(database));
 }
 
 std::string empty_snapshot() {
@@ -389,12 +350,11 @@ std::string empty_snapshot() {
 }
 
 void load_file(const std::filesystem::path& path, Database& database) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
+    std::optional<std::string> data = files::read(path);
+    if (!data) {
         return;  // No snapshot yet: start with an empty database.
     }
-    std::string data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    load(data, database);
+    load(*data, database);
 }
 
 }  // namespace blazedb::rdb

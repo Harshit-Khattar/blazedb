@@ -10,12 +10,12 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
 
+#include "files.hpp"
 #include "rdb.hpp"
 #include "resp.hpp"
 
@@ -28,26 +28,11 @@ namespace {
 }
 
 std::string read_whole_file(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
+    std::optional<std::string> content = files::read(path);
+    if (!content) {
         fail("cannot read " + path.string());
     }
-    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-}
-
-// Writes `content` to a new file. A temporary file and a rename make the change atomic:
-// after a crash, the file has the old content or the new content, never half of it.
-void write_file_atomically(const std::filesystem::path& path, const std::string& content) {
-    std::filesystem::path temporary = path;
-    temporary += ".tmp";
-    {
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        file << content;
-        if (!file.flush()) {
-            fail("cannot write " + temporary.string());
-        }
-    }
-    std::filesystem::rename(temporary, path);
+    return std::move(*content);
 }
 
 std::filesystem::path manifest_path(const Config& config) {
@@ -124,7 +109,7 @@ Manifest prepare(const Config& config) {
     std::string incremental_name = *config.find("appendfilename") + ".1.incr.aof";
     std::ofstream(directory(config) / incremental_name, std::ios::binary | std::ios::app);
     std::string line = "file " + incremental_name + " seq 1 type i\n";
-    write_file_atomically(manifest_file, line);
+    files::write_atomically(manifest_file, line);
     return parse_manifest(line);
 }
 
