@@ -14,6 +14,14 @@ std::string to_upper(std::string_view text);
 // digits with no leading zero. "0" is valid, but "07", "-0", "+5" and " 5" are not.
 std::optional<long long> parse_integer(std::string_view text);
 
+// Parses a floating-point number with the same rules as Redis (strtod): "1.5", "1e2",
+// "-inf" and "0x10" are valid; "nan", " 5", "5x" and numbers too large for a double are not.
+std::optional<double> parse_double(std::string_view text);
+
+// Writes a double in the shortest form that reads back as the same number, with the
+// Redis rules for when to use an exponent: 30.1, 100, 1e+20, 123456789012345680, inf.
+std::string format_double(double value);
+
 // Error replies with the same text as real Redis, so clients and libraries see what
 // they expect.
 std::string wrong_number_of_arguments(std::string_view command);
