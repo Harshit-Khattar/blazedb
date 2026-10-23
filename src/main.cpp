@@ -3,6 +3,7 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 #include "aof.hpp"
@@ -10,6 +11,7 @@
 #include "config.hpp"
 #include "database.hpp"
 #include "rdb.hpp"
+#include "replication.hpp"
 #include "server.hpp"
 
 int main(int argc, char** argv) {
@@ -46,6 +48,19 @@ int main(int argc, char** argv) {
 
         blazedb::Server server(config.port(), commands);
         std::cout << "BlazeDB is listening on port " << config.port() << std::endl;
+
+        // A replica connects to its master after its own port is open, as in Redis.
+        // If the master does not answer, the replica still serves its clients.
+        std::optional<blazedb::MasterLink> master_link;
+        if (std::optional<blazedb::MasterAddress> master = config.master_address()) {
+            try {
+                master_link = blazedb::connect_to_master(*master, config.port());
+                commands.replication().set_master_link_up(true);
+                std::cout << "Replica of " << master->host << ":" << master->port << ", handshake done" << std::endl;
+            } catch (const std::runtime_error& error) {
+                std::cerr << error.what() << std::endl;
+            }
+        }
 
         server.run();
     } catch (const std::exception& error) {

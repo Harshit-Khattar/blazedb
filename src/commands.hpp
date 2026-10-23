@@ -28,6 +28,8 @@ public:
     // From now on, every command that changes data is also written to `log`.
     // Without a log (the default), nothing is written.
     void set_append_only_file(aof::Writer* log) { append_only_file_ = log; }
+
+    ReplicationState& replication() { return replication_; }
     std::optional<Clock::time_point> next_timeout() const override;
     void forget_client(ClientId client) override;
 
