@@ -53,6 +53,62 @@ std::uint64_t crc64(std::string_view bytes) {
     throw std::runtime_error("RDB file: " + message);
 }
 
+// Redis compresses strings longer than 20 bytes with LZF. The compressed bytes are a
+// sequence of instructions. A control byte below 32 means "copy the next ctrl + 1 bytes".
+// Any other control byte means "repeat bytes that are already in the output": the top 3
+// bits are the count (7 means "add the next byte"), and the low 5 bits and the next byte
+// say how far back the copy starts.
+std::string lzf_decompress(std::string_view input, std::size_t expected_size) {
+    constexpr std::size_t kMaxStringSize = 512 * 1024 * 1024;  // The Redis limit for a string.
+    if (expected_size > kMaxStringSize) {
+        fail("compressed string is too large");
+    }
+    std::string output;
+    output.reserve(expected_size);
+    std::size_t position = 0;
+    auto next_byte = [&]() -> std::size_t {
+        if (position >= input.size()) {
+            fail("compressed string ends too early");
+        }
+        return static_cast<std::uint8_t>(input[position++]);
+    };
+
+    while (position < input.size()) {
+        std::size_t control = next_byte();
+        if (control < 32) {
+            std::size_t count = control + 1;
+            if (input.size() - position < count) {
+                fail("compressed string ends too early");
+            }
+            output.append(input.substr(position, count));
+            position += count;
+        } else {
+            std::size_t count = control >> 5;
+            if (count == 7) {
+                count += next_byte();
+            }
+            count += 2;
+            std::size_t distance = ((control & 0x1F) << 8) + next_byte() + 1;
+            if (distance > output.size()) {
+                fail("compressed string refers to data before its start");
+            }
+            // The source and the destination can overlap ("repeat the last byte 10 times"),
+            // so copy one byte at a time.
+            std::size_t from = output.size() - distance;
+            for (std::size_t i = 0; i < count; ++i) {
+                output.push_back(output[from + i]);
+            }
+        }
+        if (output.size() > expected_size) {
+            fail("compressed string is longer than its stated size");
+        }
+    }
+    if (output.size() != expected_size) {
+        fail("compressed string has the wrong size");
+    }
+    return output;
+}
+
 // Reads the RDB bytes from the start to the end, one item at a time.
 class Reader {
 public:
@@ -147,8 +203,12 @@ public:
                 return std::to_string(static_cast<std::int16_t>(read_little_endian(2)));
             case 2:  // 32-bit signed number, little-endian
                 return std::to_string(static_cast<std::int32_t>(read_little_endian(4)));
-            case 3:
-                fail("LZF-compressed strings are not supported");
+            case 3: {  // LZF-compressed: compressed size, real size, compressed bytes.
+                std::uint64_t compressed_size = read_length();
+                std::uint64_t real_size = read_length();
+                return lzf_decompress(read_bytes(static_cast<std::size_t>(compressed_size)),
+                                      static_cast<std::size_t>(real_size));
+            }
             default:
                 fail("unknown string format " + std::to_string(length));
         }
