@@ -229,6 +229,9 @@ std::optional<std::string> CommandExecutor::run_command(ClientId client, const s
     if (name == "ZREM") {
         return zrem(arguments);
     }
+    if (name == "GEOADD") {
+        return geoadd(arguments);
+    }
     if (name == "XRANGE") {
         return xrange(arguments);
     }

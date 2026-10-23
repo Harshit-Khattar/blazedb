@@ -110,6 +110,7 @@ private:
     std::string zcard(const std::vector<std::string>& arguments);
     std::string zscore(const std::vector<std::string>& arguments);
     std::string zrem(const std::vector<std::string>& arguments);
+    std::string geoadd(const std::vector<std::string>& arguments);
     std::string xrange(const std::vector<std::string>& arguments);
     std::optional<std::string> xread(ClientId client, const std::vector<std::string>& arguments);
 
